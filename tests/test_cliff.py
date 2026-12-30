@@ -1,0 +1,156 @@
+from datetime import date
+
+import pytest
+from conftest import Repo
+
+from continuous_release.cliff import CliffError, change_list, next_version
+from continuous_release.history import last_release
+from continuous_release.versions import Version
+
+
+def test_old_dated_commit_merged_after_the_tag_is_released(repo):
+    repo.commit("feat: a", on=date(2026, 1, 1))
+    repo.tag("v2.4.0")
+    repo.switch("late")
+    repo.commit("fix: early", on=date(2026, 1, 2))
+    repo.switch("main")
+    repo.commit("fix: b", on=date(2026, 1, 5))
+    repo.tag("v2.4.1")
+    repo.merge("late")
+    assert next_version(repo.path, "main") == Version(2, 4, 2)
+    assert "early" in change_list(repo.path, "main", Version(2, 4, 2))
+
+
+@pytest.mark.parametrize(
+    ("start", "message", "body", "want"),
+    [
+        ("v2.4.1", "feat: x", "", Version(2, 5, 0)),
+        ("v2.4.1", "fix(api): x", "", Version(2, 4, 2)),
+        ("v2.4.1", "perf: x", "", Version(2, 4, 2)),
+        ("v2.4.1", "revert: x", "", Version(2, 4, 2)),
+        ("v2.4.1", 'Revert "feat: x"', "This reverts commit 1234567.", Version(2, 4, 2)),
+        ("v2.4.1", "build(deps): x", "", Version(2, 4, 2)),
+        ("v2.4.1", "feat!: x", "", Version(3, 0, 0)),
+        ("v2.4.1", "refactor(api)!: x", "", Version(3, 0, 0)),
+        ("v2.4.1", "chore: x", "BREAKING CHANGE: move it", Version(3, 0, 0)),
+        ("v0.3.1", "feat!: x", "", Version(0, 4, 0)),
+        ("v0.3.1", "feat: x", "", Version(0, 4, 0)),
+        ("v0.3.1", "fix: x", "", Version(0, 3, 2)),
+        *(
+            ("v2.4.1", f"{kind}: x", "", None)
+            for kind in ("chore", "ci", "docs", "refactor", "style", "test")
+        ),
+    ],
+)
+def test_next_version(repo, start, message, body, want):
+    repo.commit("feat: start")
+    repo.tag(start)
+    repo.commit(message, body=body)
+    assert next_version(repo.path, "main") == want
+
+
+def test_highest_change_decides(repo):
+    repo.commit("feat: start")
+    repo.tag("v2.4.1")
+    repo.commit("feat: x")
+    repo.commit("fix: y")
+    repo.commit("docs: z")
+    assert next_version(repo.path, "main") == Version(2, 5, 0)
+
+
+def test_no_commit_after_the_tag(repo):
+    repo.commit("feat: start")
+    repo.tag("v2.4.1")
+    assert next_version(repo.path, "main") is None
+
+
+def test_hidden_breaking_commit_is_listed(repo):
+    repo.commit("feat: start")
+    repo.tag("v2.4.1")
+    repo.commit("chore: drop it", body="BREAKING CHANGE: it is gone")
+    assert "**Breaking:** drop it" in change_list(repo.path, "main", Version(3, 0, 0))
+
+
+def test_change_list_has_ordered_groups_and_no_version_heading(repo):
+    repo.commit("feat: start")
+    repo.tag("v2.4.1")
+    fix = repo.commit("fix(api): second")
+    feat = repo.commit("feat: first")
+    repo.commit('Revert "feat: gone"', body="This reverts commit 1234567.")
+    repo.commit("docs: hidden")
+    changes = change_list(repo.path, "main", Version(2, 5, 0))
+    lines = [line for line in changes.splitlines() if line]
+    assert lines[:4] == [
+        "### Added",
+        f"- first ({feat[:7]})",
+        "### Fixed",
+        f"- second ({fix[:7]})",
+    ]
+    assert lines[4] == "### Reverted"
+    assert lines[5].startswith("- feat: gone (")
+    assert "hidden" not in changes
+    assert "start" not in changes
+
+
+def test_first_release_lists_the_whole_history(repo):
+    repo.commit("feat: start")
+    repo.commit("fix: more")
+    changes = change_list(repo.path, "main", Version(0, 1, 0))
+    assert "start" in changes
+    assert "more" in changes
+
+
+def test_tag_of_another_branch_is_ignored(repo):
+    repo.commit("feat: start")
+    repo.tag("v2.4.1")
+    repo.switch("release/2.4.x")
+    repo.commit("fix: old line")
+    repo.tag("v2.4.2")
+    repo.switch("main")
+    repo.commit("fix: x")
+    assert last_release(repo.path, "main") == Version(2, 4, 1)
+    assert next_version(repo.path, "main") == Version(2, 4, 2)
+    assert "old line" not in change_list(repo.path, "main", Version(2, 5, 0))
+
+
+def test_the_checkout_does_not_change_the_answer(repo):
+    repo.commit("feat: start")
+    repo.tag("v2.4.1")
+    repo.switch("release/2.4.x")
+    repo.commit("fix: old line")
+    repo.switch("main")
+    repo.commit("feat: new")
+    assert next_version(repo.path, "release/2.4.x") == Version(2, 4, 2)
+
+
+def test_lts_mark_on_the_release_commit_is_ignored(repo):
+    repo.commit("feat: start")
+    repo.tag("v2.4.1")
+    repo.mark((2, 4), date(2026, 1, 6), "quarter")
+    repo.commit("fix: x")
+    assert next_version(repo.path, "main") == Version(2, 4, 2)
+
+
+def test_no_release_tag(repo):
+    repo.commit("feat: start")
+    assert last_release(repo.path, "main") is None
+    assert next_version(repo.path, "main") is None
+
+
+def test_config_of_the_project_is_ignored(repo):
+    (repo.path / "cliff.toml").write_text("[git]\ntag_pattern = 'x'\n")
+    repo.commit("feat: start")
+    repo.tag("v2.4.1")
+    repo.commit("fix: x")
+    assert next_version(repo.path, "main") == Version(2, 4, 2)
+
+
+def test_sha256_repo_names_the_format_and_the_fix(tmp_path):
+    repo = Repo(tmp_path / "new", object_format="sha256")
+    repo.commit("feat: start")
+    repo.tag("v2.4.1")
+    repo.commit("fix: x")
+    with pytest.raises(CliffError, match=r"sha256.*SHA-1"):
+        next_version(repo.path, "main")
+    with pytest.raises(CliffError, match=r"sha256.*SHA-1"):
+        change_list(repo.path, "main", Version(2, 4, 2))
