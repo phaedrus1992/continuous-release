@@ -2,6 +2,7 @@
 
 import argparse
 import os
+import re
 import sys
 from collections.abc import Sequence
 from dataclasses import replace
@@ -11,27 +12,38 @@ from typing import NoReturn
 
 from continuous_release import release, remote
 from continuous_release.cliff import CliffError, change_list
-from continuous_release.commands import CommandError, git
+from continuous_release.commands import CommandError
 from continuous_release.config import ConfigError, load_config
 from continuous_release.forge import Forge, ForgeError, GhForge
 from continuous_release.history import branch_line
-from continuous_release.messages import check_message
 from continuous_release.plan import BranchPlan, to_json
 from continuous_release.release import Job, ReleaseError, Waits
 from continuous_release.report import alert_markdown, plan_markdown
-from continuous_release.survey import MAIN, has_unfinished_release, plan_branch, release_branches
+from continuous_release.survey import (
+    MAIN,
+    Request,
+    has_unfinished_release,
+    plan_branch,
+    release_branches,
+    unreadable_commits,
+)
 from continuous_release.version_files import VersionFileError
 from continuous_release.versions import Version
 
 ALL = "all"
 # The release job has two waits for CI and one for the publish run, and ends at 350 minutes.
-WAITS = Waits(poll_seconds=20, ci_minutes=90, publish_minutes=120)
+# The branches share the hourly request limit of the workflow token, so a poll is slow.
+WAITS = Waits(poll_seconds=60, ci_minutes=90, publish_minutes=120)
 ERRORS = (
     *(CliffError, CommandError, ConfigError, ForgeError, ReleaseError, VersionFileError),
-    *(ValueError, KeyError, OSError),
+    *(ValueError, OSError),
 )
 PHASES = {"propose": release.propose, "land": release.land, "publish": release.publish}
-WAIT_FOR = {"ci": release.wait_for_ci, "publish": release.wait_for_publish}
+WAIT_FOR = {
+    "head": release.wait_for_head,
+    "ci": release.wait_for_ci,
+    "publish": release.wait_for_publish,
+}
 PLAN_HELP = """\
 The JSON is one object with the list `plans`, one item for each branch:
   branch: the name of the branch
@@ -87,11 +99,18 @@ def _parser() -> argparse.ArgumentParser:
     make.add_argument("--branch", type=_branch, required=True)
     make.add_argument("--version", type=_version, help=f"the version to release from {MAIN}")
     make.add_argument("--phase", choices=PHASES, help="default: all phases, with the waits")
+    make.add_argument("--commit", type=_sha, help="release from this commit, not from the head")
     make.set_defaults(command=_release)
 
     wait = commands.add_parser("wait", help="wait for a workflow run between two phases")
     wait.add_argument("--branch", type=_branch, required=True)
-    wait.add_argument("--for", dest="target", choices=WAIT_FOR, required=True)
+    wait.add_argument(
+        "--for",
+        dest="target",
+        choices=WAIT_FOR,
+        required=True,
+        help="CI on the branch head, CI on the version pull request, or the publish workflow",
+    )
     wait.set_defaults(command=_wait)
 
     alert = commands.add_parser("alert", help="open the alert issue, or add a comment to it")
@@ -128,6 +147,12 @@ def _version(text: str) -> Version:
         raise argparse.ArgumentTypeError(str(error)) from error
 
 
+def _sha(text: str) -> str:
+    if re.fullmatch(r"[0-9a-f]{40}", text) is None:
+        raise argparse.ArgumentTypeError(f"{text!r} is not a full commit ID")
+    return text
+
+
 def _today() -> date:
     return datetime.now(UTC).date()
 
@@ -137,17 +162,24 @@ def _plan(args: argparse.Namespace) -> int:
     forge = GhForge(args.repo)
     remote.fetch(repo)
     config = load_config(repo)
+    branches = release_branches(repo)
+    if args.branch not in {ALL, *branches}:
+        raise ValueError(f"Cannot plan {args.branch}: origin has no such branch. Correct the name")
     plans = []
-    for branch in release_branches(repo) if args.branch == ALL else [args.branch]:
-        asked = args.version if branch == MAIN else None
-        plan = plan_branch(repo, config, branch, _today(), asked)
-        unfinished = has_unfinished_release(repo, forge, branch) or forge.alert_open(branch)
-        plans.append(replace(plan, unfinished=unfinished))
+    for branch in branches if args.branch == ALL else [args.branch]:
+        request = Request(branch, args.version if branch == MAIN else None)
+        try:
+            plan = plan_branch(repo, config, request, _today())
+            unfinished = has_unfinished_release(repo, forge, branch) or forge.alert_open(branch)
+            plans.append(replace(plan, unfinished=unfinished))
+        except ERRORS as error:
+            # The release job of this branch raises the alert, and the other branches release.
+            plans.append(BranchPlan(branch, None, None, refused=str(error)))
     if args.json:
         print(to_json(plans))
         return 0
     changes = {
-        plan.branch: change_list(repo, f"refs/remotes/origin/{plan.branch}", plan.version)
+        plan.branch: change_list(repo, plan.head or plan.branch, plan.version)
         for plan in plans
         if plan.version is not None
     }
@@ -163,37 +195,59 @@ def _release(args: argparse.Namespace) -> int:
     try:
         version = _run_phases(args, forge)
     except ERRORS as error:
-        print(f"cr: {error}", file=sys.stderr)
-        forge.raise_alert(args.branch, alert_markdown(args.branch, str(error)))
-        # The workflow raises the alert itself when this line is missing.
-        _set_output("alerted", "true")
-        return 1
+        return _fail(args.branch, forge, error)
     if args.phase in {None, "publish"}:
-        forge.clear_alert(args.branch)
-        print(f"{args.branch}: " + (f"released {version}" if version else "no new release"))
-        if args.version is not None and version != args.version:
-            print(f"An earlier run was not finished. Run again to release {args.version}")
+        _report(args, forge, version)
     return 0
 
 
+def _report(args: argparse.Namespace, forge: Forge, version: Version | None) -> None:
+    print(f"{args.branch}: " + (f"released {version}" if version else "no new release"))
+    if args.version is not None and version != args.version:
+        print(
+            f"::warning::{args.version} is not released, because an earlier run was not finished. "
+            "Run the workflow again"
+        )
+    try:
+        forge.clear_alert(args.branch)
+    except CommandError as error:
+        # The release is out, so an issue that stays open is no failure of it.
+        print(f"::warning::Cannot close the alert of {args.branch}. Close it by hand")
+        print(f"cr: {error}", file=sys.stderr)
+
+
+def _fail(branch: str, forge: Forge, error: Exception) -> int:
+    print(f"cr: {error}", file=sys.stderr)
+    forge.raise_alert(branch, alert_markdown(branch, str(error)))
+    # The workflow raises the alert itself when this line is missing.
+    _set_output("alerted", "true")
+    return 1
+
+
 def _run_phases(args: argparse.Namespace, forge: Forge) -> Version | None:
-    job = _job(args.branch, args.version, forge)
+    job = _job(Request(args.branch, args.version, args.commit), forge)
     if args.phase is not None:
         return PHASES[args.phase](job)
     return release.release_branch(job.repo, forge, job.config, job.plan, job.waits)
 
 
 def _wait(args: argparse.Namespace) -> int:
-    WAIT_FOR[args.target](_job(args.branch, None, GhForge(args.repo)))
+    forge = GhForge(args.repo)
+    try:
+        job = _job(Request(args.branch), forge)
+        # A person can merge during the wait, so the next phase releases the commit of this one.
+        _set_output("commit", job.plan.head or "")
+        WAIT_FOR[args.target](job)
+    except ERRORS as error:
+        return _fail(args.branch, forge, error)
     return 0
 
 
-def _job(branch: str, asked: Version | None, forge: Forge) -> Job:
+def _job(request: Request, forge: Forge) -> Job:
     repo = Path.cwd()
     remote.fetch(repo)
     config = load_config(repo)
-    plan: BranchPlan = plan_branch(repo, config, branch, _today(), asked)
-    return Job(repo, forge, config, plan, WAITS)
+    return Job(repo, forge, config, plan_branch(repo, config, request, _today()), WAITS)
 
 
 def _alert(args: argparse.Namespace) -> int:
@@ -207,14 +261,9 @@ def _alert(args: argparse.Namespace) -> int:
 
 
 def _check_messages(args: argparse.Namespace) -> int:
-    log = git(Path.cwd(), "log", "--format=%h%x00%B%x00", "--end-of-options", args.range)
-    parts = log.split("\0")
-    bad = 0
-    for commit, message in zip(parts[::2], parts[1::2], strict=False):
-        problem = check_message(message)
-        if problem is not None:
-            bad += 1
-            print(f"commit {commit.strip()}: {problem}", file=sys.stderr)
+    bad = unreadable_commits(Path.cwd(), args.range)
+    for commit, problem in bad:
+        print(f"commit {commit}: {problem}", file=sys.stderr)
     return 1 if bad else 0
 
 

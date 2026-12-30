@@ -125,7 +125,7 @@ def test_release_in_one_call(project):
 def test_release_in_phases(project):
     project.commit("feat: x")
     for args in (
-        ["wait", "--branch", "main", "--for", "ci"],
+        ["wait", "--branch", "main", "--for", "head"],
         ["release", "--branch", "main", "--phase", "propose"],
         ["wait", "--branch", "main", "--for", "ci"],
         ["release", "--branch", "main", "--phase", "land"],
@@ -188,14 +188,51 @@ def test_other_version_than_the_asked_one_is_said(project, capsys):
     capsys.readouterr()
     assert cli.main(["release", "--branch", "main", "--version", "3.0.0"]) == 0
     text = capsys.readouterr().out
-    assert "2.5.0" in text and "3.0.0" in text
+    assert "released 2.5.0" in text and "::warning::3.0.0" in text
 
 
-def test_wait_that_reaches_its_limit_fails(project, monkeypatch, capsys):
+def test_wait_that_reaches_its_limit_raises_the_alert(project, monkeypatch, tmp_path):
     monkeypatch.setattr(cli, "WAITS", replace(project.waits, ci_minutes=0))
     project.forge.results["ci.yml", project.commit("feat: x")] = "running"
-    assert cli.main(["wait", "--branch", "main", "--for", "ci"]) == 1
-    assert "ci.yml" in capsys.readouterr().err
+    assert cli.main(["wait", "--branch", "main", "--for", "head"]) == 1
+    assert "ci.yml did not end" in project.forge.alerts["main"][0]
+    assert "alerted=true\n" in output(tmp_path)
+
+
+def test_wait_gives_the_commit_to_the_next_phase(project, tmp_path):
+    checked = project.commit("feat: x")
+    assert cli.main(["wait", "--branch", "main", "--for", "head"]) == 0
+    assert output(tmp_path) == f"commit={checked}\n"
+    project.commit("fix: late")
+    args = ["release", "--branch", "main", "--phase", "propose", "--commit", checked]
+    assert cli.main(args) == 0
+    assert "late" not in project.forge.bodies[1]
+
+
+def test_alert_that_cannot_close_does_not_fail_the_release(project, monkeypatch, capsys, tmp_path):
+    def fail(_):
+        raise CommandError("no access to issues")
+
+    project.commit("feat: x")
+    monkeypatch.setattr(project.forge, "clear_alert", fail)
+    assert cli.main(["release", "--branch", "main"]) == 0
+    assert "::warning::Cannot close the alert of main" in capsys.readouterr().out
+    assert output(tmp_path) == ""
+
+
+def test_broken_branch_does_not_stop_the_plan_of_another(project, capsys):
+    project.release("main")
+    project.origin.git("tag", "lts/1.9", "main")
+    project.commit("fix: old", "release/2.4.x")
+    found = {item["branch"]: item for item in plans(capsys)}
+    assert "lts/1.9" in found["main"]["refused"]
+    assert found["main"]["work"] is True
+    assert found["release/2.4.x"]["version"] == "2.4.2"
+
+
+def test_plan_of_a_branch_that_origin_does_not_have(project, capsys):
+    assert cli.main(["plan", "--branch", "release/9.9.x"]) == 1
+    assert "release/9.9.x" in capsys.readouterr().err
 
 
 @pytest.mark.parametrize(
@@ -209,6 +246,7 @@ def test_wait_that_reaches_its_limit_fails(project, monkeypatch, capsys):
         ["release", "--branch", "topic"],
         ["release"],
         ["wait", "--branch", "main", "--for", "luck"],
+        ["release", "--branch", "main", "--commit", "abc"],
         ["is-highest", "soon"],
     ],
 )

@@ -79,3 +79,8 @@ def test_types_are_the_types_of_the_change_list():
         *("feat", "fix", "perf", "revert", "build"),
         *("chore", "ci", "docs", "refactor", "style", "test"),
     }
+
+
+def test_merge_subject_needs_two_parents():
+    assert check_message("Merge branch 'a'", is_merge=True) is None
+    assert "type(scope): subject" in (check_message("Merge the parsers", is_merge=False) or "")

@@ -9,7 +9,7 @@ from fake_forge import FakeForge
 from continuous_release import remote
 from continuous_release.config import Config
 from continuous_release.release import Waits, release_branch
-from continuous_release.survey import plan_branch
+from continuous_release.survey import Request, plan_branch
 from continuous_release.versions import Version
 
 TODAY = date(2026, 4, 7)
@@ -84,7 +84,7 @@ class World:
     def release(self, branch, asked=None, stop_after=None):
         remote.fetch(self.run.path)
         version = None if asked is None else Version.parse(asked)
-        plan = plan_branch(self.run.path, self.config, branch, self.today, version)
+        plan = plan_branch(self.run.path, self.config, Request(branch, version), self.today)
         with self.monkeypatch.context() as patch:
             if stop_after is not None:
                 self._stop_after(patch, stop_after)

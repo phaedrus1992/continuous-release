@@ -38,7 +38,7 @@ class BranchPlan:
     """What one run does with one branch.
 
     `asked` is the version that a person gave. `unfinished` is true when an earlier run stopped,
-    or when its alert is still open.
+    or when its alert is still open. `head` is the commit that the plan is for.
     """
 
     branch: str
@@ -50,6 +50,7 @@ class BranchPlan:
     notice: str | None = None
     asked: Version | None = None
     unfinished: bool = False
+    head: str | None = None
 
     @property
     def has_work(self) -> bool:

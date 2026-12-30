@@ -1,5 +1,6 @@
 """Reads the state of one branch from git and gives its plan."""
 
+from dataclasses import dataclass, replace
 from datetime import date
 from pathlib import Path
 
@@ -10,13 +11,13 @@ from continuous_release.forge import Forge, subject_version, version_branch
 from continuous_release.history import (
     LtsMark,
     all_releases,
-    branch_line,
     last_release,
     lts_branches,
     lts_marks,
 )
+from continuous_release.messages import check_message
 from continuous_release.plan import BranchPlan, BranchState, plan_lts, plan_main, support_end
-from continuous_release.remote import branch_commit
+from continuous_release.remote import branch_commit, commit_of, contains, tracking_ref
 from continuous_release.versions import Version
 
 MAIN = "main"
@@ -27,21 +28,52 @@ def release_branches(repo: Path) -> list[str]:
     return [MAIN, *lts_branches(repo)]
 
 
-def plan_branch(
-    repo: Path, config: Config, branch: str, today: date, asked: Version | None = None
-) -> BranchPlan:
+@dataclass(frozen=True)
+class Request:
+    """What a run is for: a branch, the version that a person asked for, and a commit of it.
+
+    With no `commit`, the plan is for the head of the branch at the last fetch.
+    """
+
+    branch: str
+    asked: Version | None = None
+    commit: str | None = None
+
+
+def plan_branch(repo: Path, config: Config, request: Request, today: date) -> BranchPlan:
     """The plan of one branch, from the refs of the last fetch."""
-    head = branch_commit(repo, branch)
-    if head is None:
-        raise ValueError(f"Cannot plan {branch}: origin has no such branch. Correct the name")
-    state = BranchState(branch, last_release(repo, head), next_version(repo, head))
-    marks = lts_marks(repo)
+    branch = request.branch
+    head = _commit(repo, request)
+    last = last_release(repo, head)
+    state = BranchState(branch, last, next_version(repo, head))
     if branch == MAIN:
-        done = [mark for mark in marks if not _is_unfinished(repo, mark, today, config.lts_months)]
-        return plan_main(state, done, today, asked)
-    line = branch_line(branch)
-    mark = next((mark for mark in marks if mark.line == line), None)
-    return plan_lts(state, mark, today, config.lts_months)
+        marks = [
+            mark
+            for mark in lts_marks(repo)
+            if not _is_unfinished(repo, mark, today, config.lts_months)
+        ]
+        plan = plan_main(state, marks, today, request.asked)
+    else:
+        marks = lts_marks(repo, branch.removeprefix("release/").removesuffix(".x"))
+        plan = plan_lts(state, marks[0] if marks else None, today, config.lts_months)
+    unread = [] if last is None else unreadable_commits(repo, f"{last.tag}..{head}")
+    if unread:
+        shown = ", ".join(commit for commit, _ in unread[:10])
+        notice = f"{len(unread)} commits have a message that no change list can hold: {shown}"
+        plan = replace(plan, notice=notice)
+    return replace(plan, head=head)
+
+
+def unreadable_commits(repo: Path, span: str) -> list[tuple[str, str]]:
+    """The short ID and the problem of each commit in `span` that git-cliff cannot read."""
+    layout = "--format=%h%x00%P%x00%B%x00"
+    parts = git(repo, "log", layout, "--end-of-options", span).split("\0")
+    found = []
+    for commit, parents, message in zip(parts[::3], parts[1::3], parts[2::3], strict=False):
+        problem = check_message(message, is_merge=" " in parents)
+        if problem is not None:
+            found.append((commit.strip(), problem))
+    return found
 
 
 def has_unfinished_release(repo: Path, forge: Forge, branch: str) -> bool:
@@ -52,7 +84,7 @@ def has_unfinished_release(repo: Path, forge: Forge, branch: str) -> bool:
     """
     if branch_commit(repo, version_branch(branch)) is not None:
         return True
-    ref = f"refs/remotes/origin/{branch}"
+    ref = tracking_ref(branch)
     last = last_release(repo, ref)
     span = ref if last is None else f"{last.tag}..{ref}"
     started = {subject_version(line) for line in _subjects(repo, span)} - {None}
@@ -61,6 +93,22 @@ def has_unfinished_release(repo: Path, forge: Forge, branch: str) -> bool:
     if last is None or subject_version(_subjects(repo, "-1", last.tag)[0]) != last:
         return False
     return forge.release_state(last) != "published"
+
+
+def _commit(repo: Path, request: Request) -> str:
+    head = branch_commit(repo, request.branch)
+    if head is None:
+        raise ValueError(
+            f"Cannot plan {request.branch}: origin has no such branch. Correct the name"
+        )
+    if request.commit is None:
+        return head
+    if commit_of(repo, request.commit) is None or not contains(repo, head, request.commit):
+        raise ValueError(
+            f"Cannot plan {request.branch}: it does not contain the commit {request.commit}. "
+            "Use a commit of the branch"
+        )
+    return request.commit
 
 
 def _subjects(repo: Path, *span: str) -> list[str]:

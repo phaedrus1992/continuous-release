@@ -35,11 +35,15 @@ def last_release(repo: Path, ref: str) -> Version | None:
     return max(tag_versions(git(repo, "tag", "--list", "v*", "--merged", ref)), default=None)
 
 
-def lts_marks(repo: Path) -> list[LtsMark]:
-    """Every `lts/X.Y` mark, lowest line first. Raises `ValueError` for a damaged mark."""
+def lts_marks(repo: Path, line: str | None = None) -> list[LtsMark]:
+    """Every `lts/X.Y` mark, lowest line first, or only the mark of `line`, such as `2.4`.
+
+    Raises `ValueError` for a damaged mark.
+    """
+    refs = "refs/tags/lts" if line is None else f"refs/tags/lts/{line}"
     fields = ("refname:strip=2", "objecttype", "taggerdate:unix", "contents")
     layout = "".join(f"%({field})%00" for field in fields)
-    parts = git(repo, "for-each-ref", f"--format={layout}", "refs/tags/lts").split("\0")
+    parts = git(repo, "for-each-ref", f"--format={layout}", refs).split("\0")
     marks = [
         _mark(parts[at].strip(), parts[at + 1], parts[at + 2], parts[at + 3])
         for at in range(0, len(parts) - 1, len(fields))

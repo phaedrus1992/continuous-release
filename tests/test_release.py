@@ -8,16 +8,16 @@ import pytest
 from continuous_release import release
 from continuous_release.commands import CommandError
 from continuous_release.release import ReleaseError
-from continuous_release.survey import plan_branch
+from continuous_release.survey import Request, plan_branch
 from continuous_release.versions import Version
 
 V = Version.parse
 CUT = date(2026, 4, 7)
 
 
-def job(world, branch="main"):
+def job(world, branch="main", commit=None):
     world.run.git("fetch", "-q", "--tags", "origin", "+refs/heads/*:refs/remotes/origin/*")
-    plan = plan_branch(world.run.path, world.config, branch, world.today)
+    plan = plan_branch(world.run.path, world.config, Request(branch, commit=commit), world.today)
     return release.Job(world.run.path, world.forge, world.config, plan, world.waits)
 
 
@@ -327,7 +327,7 @@ def test_wait_for_ci_has_a_limit(world, proposed):
     world.forge.results = Answers("running")
     world.waits = replace(world.waits, ci_minutes=0)
     with pytest.raises(ReleaseError, match=r"ci\.yml.*0 minutes"):
-        release.wait_for_ci(job(world))
+        (release.wait_for_ci if proposed else release.wait_for_head)(job(world))
 
 
 def test_wait_for_publish(world):
@@ -342,3 +342,193 @@ def test_wait_for_publish(world):
     world.waits = replace(world.waits, publish_minutes=0)
     with pytest.raises(ReleaseError, match=r"publish\.yml.*v2\.5\.0"):
         release.wait_for_publish(job(world))
+
+
+def test_wait_for_head_does_not_look_at_an_old_version_pr(world):
+    """After a repair, the head needs its CI, and the failed pull request has none left."""
+    world.commit("feat: x")
+    release.propose(job(world))
+    world.forge.results["ci.yml", world.head("continuous-release/main")] = "failure"
+    head = world.commit("fix: repair")
+    world.forge.asked.clear()
+    release.wait_for_head(job(world))
+    assert world.forge.asked == [("ci.yml", head)]
+
+
+def test_wait_for_head_with_nothing_to_release_does_not_ask(world):
+    world.commit("docs: x")
+    release.wait_for_head(job(world))
+    assert world.forge.asked == []
+
+
+def test_wait_for_ci_with_no_version_branch_does_not_ask(world):
+    world.commit("feat: x")
+    release.wait_for_ci(job(world))
+    assert world.forge.asked == []
+
+
+def test_change_merged_during_the_first_wait_is_in_the_next_release(world):
+    checked = world.commit("feat: x")
+    late = world.commit("fix: late")
+    world.forge.results["ci.yml", late] = "running"
+    state = job(world, commit=checked)
+    release.wait_for_head(state)
+    release.propose(state)
+    release.land(job(world))
+    release.publish(job(world))
+    assert "late" not in world.notes("2.5.0")
+    world.forge.results.clear()
+    assert world.release("main") == V("2.5.1")
+
+
+def test_commit_of_another_branch_is_refused(world):
+    other = world.commit("feat: x", "topic")
+    for commit in (other, "f" * 40):
+        with pytest.raises(ValueError, match=commit):
+            job(world, commit=commit)
+
+
+@pytest.mark.parametrize("problem", ["conflict", "no run"])
+def test_version_pr_that_cannot_merge_is_replaced(world, problem):
+    world.commit("feat: x")
+    release.propose(job(world))
+    if problem == "conflict":
+        world.forge.conflicts.add(1)
+    else:
+        world.forge.results["ci.yml", world.head("continuous-release/main")] = "none"
+    # Two version commits of one second and one parent would have the same ID.
+    world.commit("fix: more")
+    assert world.release("main") == V("2.5.0")
+    assert [number for number, _ in world.forge.closed] == [1]
+
+
+def test_red_head_keeps_the_failed_version_pr(world):
+    world.commit("feat: x")
+    release.propose(job(world))
+    world.forge.results["ci.yml", world.head("continuous-release/main")] = "failure"
+    world.forge.results["ci.yml", world.commit("fix: no repair")] = "failure"
+    with pytest.raises(ReleaseError, match="head of main"):
+        release.propose(job(world))
+    assert world.forge.closed == []
+
+
+def test_version_pr_that_someone_closed_is_an_error(world):
+    world.commit("feat: x")
+    release.propose(job(world))
+    world.forge.prs.clear()
+    release.land(job(world))
+    with pytest.raises(ReleaseError, match=r"continuous-release/main"):
+        release.publish(job(world))
+    assert world.release("main") == V("2.5.0")
+
+
+def test_draft_of_another_app_is_an_error(world):
+    world.commit("feat: x")
+    release.propose(job(world))
+    release.land(job(world))
+    world.forge.prs.clear()
+    with pytest.raises(ReleaseError, match="draft"):
+        world.release("main")
+
+
+def test_old_version_branch_with_nothing_to_release_is_deleted(world):
+    world.mark((2, 4), CUT)
+    world.commit("docs: x", "continuous-release/main")
+    assert world.release("main") is None
+    assert world.branches() == ["main", "release/2.4.x"]
+
+
+def test_refused_change_is_an_error_after_the_older_release(world):
+    world.release("main")
+    world.commit("fix: old", "release/2.4.x")
+    release.propose(job(world, "release/2.4.x"))
+    world.commit("feat: too much", "release/2.4.x")
+    release.land(job(world, "release/2.4.x"))
+    with pytest.raises(ReleaseError, match="patch only"):
+        release.publish(job(world, "release/2.4.x"))
+    assert world.forge.release_state(V("2.4.2")) == "published"
+
+
+def test_latest_looks_at_the_tags_of_origin_now(world):
+    world.release("main")
+    world.commit("fix: old", "release/2.4.x")
+    release.propose(job(world, "release/2.4.x"))
+    release.land(job(world, "release/2.4.x"))
+    state = job(world, "release/2.4.x")
+    world.origin.git("update-ref", "refs/tags/v2.5.0", world.head("main"))
+    release.publish(state)
+    assert world.forge.latest is None
+
+
+def test_ended_branch_with_an_unreadable_commit_stays(world):
+    world.mark((2, 4), date(2025, 1, 7))
+    commit = world.commit("Fix crash on start", "release/2.4.x")
+    with pytest.raises(ReleaseError, match=commit[:7]):
+        world.release("release/2.4.x")
+    assert "release/2.4.x" in world.branches()
+
+
+def test_unreadable_commit_gives_a_notice(world):
+    commit = world.commit("Fix crash on start")
+    world.commit("Merge the two parsers")
+    notice = job(world).plan.notice
+    assert notice is not None and commit[:7] in notice and "2 commits" in notice
+
+
+def test_damaged_mark_stops_its_own_branch_only(world):
+    world.release("main")
+    head = world.head("main")
+    world.origin.git("update-ref", "refs/tags/lts/1.9", head)
+    assert job(world, "release/2.4.x").plan.refused is None
+    with pytest.raises(ValueError, match=r"lts/1\.9"):
+        job(world)
+
+
+def test_changelog_that_lost_its_section_is_an_error(world):
+    script = world.dev.path / "prepare.sh"
+    script.write_text("#!/bin/sh\necho empty > CHANGELOG.md\n")
+    script.chmod(0o755)
+    world.dev.git("add", "-A")
+    world.commit("feat: x")
+    world.config = replace(world.config, prepare="prepare.sh")
+    with pytest.raises(ReleaseError, match=r"CHANGELOG\.md.*prepare"):
+        world.release("main")
+
+
+class Unstable(Answers):
+    """Raises for each answer `None`."""
+
+    def get(self, key, default=None):
+        answer = super().get(key)
+        if answer is None:
+            raise CommandError("HTTP 502")
+        return answer
+
+
+def test_wait_goes_on_after_a_few_failed_reads(world):
+    world.commit("feat: x")
+    few = [None] * 4
+    world.forge.results = Unstable(*few, "running", *few, "success")
+    release.wait_for_head(job(world))
+    assert world.forge.results.left == ["success"]
+
+
+def test_wait_ends_when_each_read_fails(world):
+    world.commit("feat: x")
+    world.forge.results = Unstable(None)
+    with pytest.raises(CommandError, match="502"):
+        release.wait_for_head(job(world))
+
+
+def test_merge_conflict_is_not_tried_again(world, monkeypatch):
+    calls = []
+
+    def conflict(pr):
+        calls.append(pr)
+        raise CommandError("cannot be cleanly created")
+
+    world.commit("feat: x")
+    monkeypatch.setattr(world.forge, "merge_pr", conflict)
+    with pytest.raises(CommandError, match="cleanly"):
+        world.release("main")
+    assert len(calls) == 1
