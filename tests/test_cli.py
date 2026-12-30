@@ -339,13 +339,13 @@ def test_wait_takes_the_new_head_when_a_push_cancelled_ci(project, monkeypatch, 
     real = cli.release.wait_for_head
     heads = []
 
-    def wait(job):
-        real(job)
+    def wait(job, end):
+        real(job, end)
         if not heads:
             project.forge.results["ci.yml", old] = "cancelled"
             heads.append(project.commit("fix: more"))
 
-    monkeypatch.setitem(cli.WAIT_FOR, "head", wait)
+    monkeypatch.setattr(cli.release, "wait_for_head", wait)
     assert cli.main(["wait", "--branch", "main", "--for", "head"]) == 0
     assert output(tmp_path) == f"commit={heads[0]}\n"
 
@@ -389,3 +389,28 @@ def test_branch_that_an_earlier_run_ended_is_no_failure(project, capsys):
     for phase in ("propose", "land", "publish"):
         assert cli.main(["release", "--branch", "release/2.4.x", "--phase", phase]) == 0
     assert project.forge.alerts == {}
+
+
+def test_each_pass_of_the_head_wait_shares_one_limit(project, monkeypatch):
+    project.commit("feat: x")
+    ends = []
+
+    def wait(job, end):
+        ends.append(end)
+        if len(ends) < 3:
+            project.forge.results["ci.yml", job.plan.head] = "cancelled"
+            project.commit("fix: more")
+
+    monkeypatch.setattr(cli.release, "wait_for_head", wait)
+    assert cli.main(["wait", "--branch", "main", "--for", "head"]) == 0
+    assert len(ends) == 3 and len(set(ends)) == 1
+
+
+def test_head_wait_ends_when_its_time_is_over(project, monkeypatch, tmp_path):
+    monkeypatch.setattr(cli, "WAITS", replace(project.waits, ci_minutes=0))
+    old = project.commit("feat: x")
+    project.forge.results["ci.yml", old] = "cancelled"
+    project.commit("fix: more")
+    monkeypatch.setattr(cli.release, "is_replaced", lambda job, end: True)
+    assert cli.main(["wait", "--branch", "main", "--for", "head"]) == 0
+    assert output(tmp_path).count("commit=") == 1

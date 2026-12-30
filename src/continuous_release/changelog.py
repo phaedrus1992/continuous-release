@@ -24,6 +24,14 @@ def insert(text: str, version: Version, day: date, changes: str) -> str:
     return f"{before}\n\n{section}" + (f"\n{after}" if after else "")
 
 
+def remove(text: str, version: Version) -> str:
+    """The text without the section of `version`. A text with no such section stays the same."""
+    found = _find(text, version)
+    if found is None:
+        return text
+    return text[: found.start()] + text[_end(text, found) :]
+
+
 def extract(text: str, version: Version) -> str:
     """The body of the section of `version`. Raises `KeyError` when no section has it."""
     found = _find(text, version)

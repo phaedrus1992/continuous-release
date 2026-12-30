@@ -4,7 +4,7 @@ import pytest
 from hypothesis import given
 from hypothesis import strategies as st
 
-from continuous_release.changelog import extract, insert
+from continuous_release.changelog import extract, insert, remove
 from continuous_release.versions import Version
 
 DAY = date(2026, 4, 7)
@@ -81,3 +81,13 @@ def test_extract_reads_a_hand_written_section(version, body):
 def test_extract_of_a_missing_section():
     with pytest.raises(KeyError, match=r"2\.4\.10"):
         extract(OLD.replace("2.4.1", "2.4.100"), Version(2, 4, 10))
+
+
+@given(texts, st.sampled_from(["", "# Changelog\n", OLD]))
+def test_remove_takes_back_an_insert(changes, before):
+    start = before or "# Changelog\n"
+    assert remove(insert(before, NEW, DAY, changes), NEW).rstrip("\n") == start.rstrip("\n")
+
+
+def test_remove_of_a_missing_section_changes_nothing():
+    assert remove(OLD, NEW) == OLD

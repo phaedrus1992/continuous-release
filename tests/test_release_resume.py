@@ -69,3 +69,17 @@ def test_second_try_of_a_manual_run_finishes(world, stop_at):
         world.release("main", asked="3.0.0", stop_after=stop_at)
     assert world.release("main", asked="3.0.0") == V("3.0.0")
     assert world.releases() == [V("2.4.1"), V("3.0.0")]
+
+
+def test_run_after_a_stopped_merge_with_failed_ci_uses_the_version_again(world):
+    world.commit("feat: x")
+    with pytest.raises(Stopped):
+        world.release("main", stop_after="merge")
+    old = world.forge.version_pr("main")
+    world.forge.results["ci.yml", old.head] = "failure"
+    for step in ("push", "pr", "merge", "draft", "tag"):
+        with pytest.raises(Stopped):
+            world.release("main", stop_after=step)
+    assert world.release("main") == V("2.5.0")
+    assert world.releases() == [V("2.4.1"), V("2.5.0")]
+    assert world.tag_target("v2.5.0") != old.head

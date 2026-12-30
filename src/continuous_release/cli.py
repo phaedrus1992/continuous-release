@@ -47,11 +47,7 @@ ERRORS = (
     OSError,
 )
 PHASES = {"propose": release.propose, "land": release.land, "publish": release.publish}
-WAIT_FOR = {
-    "head": release.wait_for_head,
-    "ci": release.wait_for_ci,
-    "publish": release.wait_for_publish,
-}
+WAIT_FOR = {"ci": release.wait_for_ci, "publish": release.wait_for_publish}
 PLAN_HELP = """\
 The JSON is one object with the list `plans`, one item for each branch:
   branch: the name of the branch
@@ -119,7 +115,7 @@ def _parser() -> argparse.ArgumentParser:
     wait.add_argument(
         "--for",
         dest="target",
-        choices=WAIT_FOR,
+        choices=["head", *WAIT_FOR],
         required=True,
         help="CI on the branch head, CI on the version pull request, or the publish workflow",
     )
@@ -250,18 +246,25 @@ def _run_phases(args: argparse.Namespace, forge: Forge) -> Version | None:
 
 def _wait(args: argparse.Namespace) -> int:
     forge = GhForge(args.repo)
-    end = time.monotonic() + WAITS.ci_minutes * 60
     try:
-        while (job := _job(Request(args.branch, args.version), forge)) is not None:
+        if args.target == "head":
+            _wait_for_head(args, forge)
+        elif (job := _job(Request(args.branch, args.version), forge)) is not None:
             WAIT_FOR[args.target](job)
-            is_last = args.target != "head" or time.monotonic() >= end
-            if is_last or not release.is_replaced(job):
-                # A person can merge after the wait, so the next phase releases this commit.
-                _set_output("commit", job.plan.head or "")
-                break
     except ERRORS as error:
         return _fail(args.branch, forge, error)
     return 0
+
+
+def _wait_for_head(args: argparse.Namespace, forge: Forge) -> None:
+    # A newer push can cancel CI again and again, so all the waits share one limit.
+    end = release.end_of(WAITS.ci_minutes)
+    while (job := _job(Request(args.branch, args.version), forge)) is not None:
+        release.wait_for_head(job, end)
+        if time.monotonic() >= end or not release.is_replaced(job, end):
+            # A person can merge after the wait, so the next phase releases this commit.
+            _set_output("commit", job.plan.head or "")
+            return
 
 
 def _job(request: Request, forge: Forge) -> Job | None:

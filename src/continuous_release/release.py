@@ -15,7 +15,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from continuous_release import remote
-from continuous_release.changelog import extract, insert
+from continuous_release.changelog import extract, insert, remove
 from continuous_release.cliff import change_list, next_version
 from continuous_release.commands import CommandError, git, run
 from continuous_release.config import Config
@@ -28,7 +28,7 @@ from continuous_release.forge import (
 )
 from continuous_release.history import last_release
 from continuous_release.plan import BranchPlan, Cut
-from continuous_release.survey import has_unfinished_release, unreadable_commits
+from continuous_release.survey import has_unfinished_release, unreadable_commits, untagged_versions
 from continuous_release.version_files import run_prepare, set_version
 from continuous_release.versions import Version
 
@@ -85,6 +85,11 @@ def propose(job: Job) -> Version | None:
     """Cut the LTS branch that is due, and open the version PR. Returns the version of that PR."""
     plan = job.plan
     pr = _unfinished_pr(job)
+    if pr is not None and (problem := _abandoned(job, pr)):
+        print(
+            f"{job.branch}: this run drops the merged pull request #{pr.number}, because {problem}"
+        )
+        pr = None
     # A second try of the same manual run asks for the version that the first try tagged.
     if plan.refused and plan.asked and (pr is None or pr.version != plan.asked):
         raise ReleaseError(plan.refused)
@@ -107,19 +112,9 @@ def propose(job: Job) -> Version | None:
 
 def land(job: Job) -> None:
     """Merge the version PR, make the draft release, and push the tag."""
-    pr = _unfinished_pr(job)
+    pr = _merged_pr(job)
     if pr is None:
-        _check_proposed(job)
         return
-    if pr.state == "open":
-        _merge(job, pr)
-        remote.fetch(job.repo)
-    if not remote.contains(job.repo, _head(job), pr.head):
-        raise ReleaseError(
-            f"Cannot tag {pr.version}: {job.branch} does not contain the version commit "
-            f"{pr.head} of the pull request #{pr.number}. Allow only a merge commit for a pull "
-            "request in the repo settings, then merge the version commit into the branch"
-        )
     remote.delete_branch(job.repo, version_branch(job.branch))
     tagged = remote.commit_of(job.repo, f"refs/tags/{pr.version.tag}")
     if tagged is None:
@@ -140,7 +135,8 @@ def land(job: Job) -> None:
 def publish(job: Job) -> Version | None:
     """Publish the draft release, and delete an LTS branch whose support is over."""
     pr = _unfinished_pr(job)
-    if pr is None:
+    is_abandoned = pr is not None and _abandoned(job, pr) is not None
+    if pr is None or is_abandoned:
         _check_proposed(job)
     if pr is None and has_unfinished_release(job.repo, job.forge, job.branch):
         raise ReleaseError(
@@ -148,57 +144,105 @@ def publish(job: Job) -> Version | None:
             f"this app. Delete the branch {version_branch(job.branch)} when it exists. When the "
             "last release tag has a draft, publish that draft by hand"
         )
-    if pr is not None:
-        if pr.state == "open":
-            raise ReleaseError(
-                f"Cannot publish {pr.version}: the pull request #{pr.number} is not merged. "
-                "Run the workflow again"
-            )
-        tag = pr.version.tag
-        if job.config.publish_workflow is not None:
-            _check_run(job, job.config.publish_workflow, pr.head, f"the tag {tag}", tag)
-        # An older line can release after a newer one, so the tags of origin decide now.
-        highest = max(remote.origin_releases(job.repo), default=pr.version)
-        job.forge.publish_release(pr.version, latest=pr.version >= highest)
+    released = None if pr is None or is_abandoned else _publish_draft(job, pr)
     # The tag of the asked version is there now, so its plan is refused for that reason alone.
     if job.plan.refused and not job.plan.asked:
         raise ReleaseError(job.plan.refused)
     if job.plan.ends and not job.plan.refused:
         _end(job)
-    return None if pr is None else pr.version
+    return released
 
 
-def wait_for_head(job: Job) -> None:
-    """Wait until CI on the commit of the plan ends, when the plan releases a version."""
+def _merged_pr(job: Job) -> VersionPr | None:
+    """The merged version PR that has no published release. Merges an open one first."""
+    pr = _unfinished_pr(job)
+    if pr is None or (job.proposed is None and _abandoned(job, pr)):
+        _check_proposed(job)
+        return None
+    if pr.state == "open":
+        _merge(job, pr)
+        remote.fetch(job.repo)
+    elif problem := _abandoned(job, pr):
+        raise ReleaseError(
+            f"Cannot release {pr.version}: someone merged the pull request #{pr.number}, but "
+            f"{problem}. Correct {job.branch}. The next run makes a new version commit"
+        )
+    if not remote.contains(job.repo, _head(job), pr.head):
+        raise ReleaseError(
+            f"Cannot tag {pr.version}: {job.branch} does not contain the version commit "
+            f"{pr.head} of the pull request #{pr.number}. Allow only a merge commit for a pull "
+            "request in the repo settings, then merge the version commit into the branch"
+        )
+    return pr
+
+
+def _publish_draft(job: Job, pr: VersionPr) -> Version:
+    if pr.state == "open":
+        raise ReleaseError(
+            f"Cannot publish {pr.version}: the pull request #{pr.number} is not merged. "
+            "Run the workflow again"
+        )
+    tag = pr.version.tag
+    if job.config.publish_workflow is not None:
+        _check_run(job, job.config.publish_workflow, pr.head, f"the tag {tag}", tag)
+    # An older line can release after a newer one, so the tags of origin decide now.
+    highest = max(remote.origin_releases(job.repo), default=pr.version)
+    job.forge.publish_release(pr.version, latest=pr.version >= highest)
+    return pr.version
+
+
+def end_of(minutes: int) -> float:
+    """The moment on the monotonic clock that is `minutes` from now."""
+    return time.monotonic() + minutes * 60
+
+
+def wait_for_head(job: Job, end: float | None = None) -> None:
+    """Wait until CI on the commit of the plan ends, when the plan releases a version.
+
+    The wait stops at `end`, or after the CI limit when there is no `end`.
+    """
+    if job.plan.version is None:
+        return
     head = _planned_head(job)
     is_running = _running(job, job.config.ci_workflow, head, job.branch)
-    if job.plan.version is not None and not _wait(job.waits, job.waits.ci_minutes, is_running):
+    if not _wait(job.waits, end or end_of(job.waits.ci_minutes), is_running):
         raise _ci_is_slow(job, head)
 
 
-def is_replaced(job: Job) -> bool:
+def is_replaced(job: Job, end: float | None = None) -> bool:
     """True when a newer push to the branch cancelled CI on the commit of the plan."""
-    head = _planned_head(job)
-    result = job.forge.run_result(job.config.ci_workflow, head, job.branch)
-    if job.plan.version is None or result != "cancelled":
+    if job.plan.version is None:
         return False
-    remote.fetch(job.repo)
-    return _head(job) != head
+    head = _planned_head(job)
+    answers = [False]
+
+    def read() -> bool:
+        if job.forge.run_result(job.config.ci_workflow, head, job.branch) == "cancelled":
+            remote.fetch(job.repo)
+            answers.append(_head(job) != head)
+        return False
+
+    _wait(job.waits, end or end_of(job.waits.ci_minutes), read)
+    return answers[-1]
 
 
 def wait_for_ci(job: Job) -> None:
-    """Wait until CI on the version branch ends. Returns at once when there is no such branch."""
+    """Wait until CI on the version commit ends. Returns at once when there is none."""
     name = version_branch(job.branch)
     head = remote.branch_commit(job.repo, name)
     if head is None:
-        return
+        # A person can merge the pull request before its CI ends, and GitHub deletes the branch.
+        merged = untagged_versions(job.repo, remote.tracking_ref(job.branch))
+        if not merged:
+            return
+        head = merged[0][0]
     is_running = _running(job, job.config.ci_workflow, head, name)
 
     def is_busy() -> bool:
         # A required check of the pull request can come from another workflow.
         return is_running() or job.forge.runs_active(head)
 
-    if not _wait(job.waits, job.waits.ci_minutes, is_busy) and is_running():
+    if not _wait(job.waits, end_of(job.waits.ci_minutes), is_busy) and is_running():
         raise _ci_is_slow(job, head)
 
 
@@ -214,14 +258,14 @@ def wait_for_publish(job: Job) -> None:
     if job.forge.release_state(version) == "published":
         return
     is_running = _running(job, workflow, head, version.tag)
-    if not _wait(job.waits, job.waits.publish_minutes, is_running):
+    if not _wait(job.waits, end_of(job.waits.publish_minutes), is_running):
         raise ReleaseError(
             f"{workflow} did not end on the tag {version.tag} in {job.waits.publish_minutes} "
             "minutes. Look at that run, then run the workflow again"
         )
 
 
-def _wait(waits: Waits, minutes: int, is_busy: Callable[[], bool]) -> bool:
+def _wait(waits: Waits, end: float, is_busy: Callable[[], bool]) -> bool:
     """Like `_poll`, but a read that fails a few times in a row counts as busy."""
     failures = 0
 
@@ -238,7 +282,7 @@ def _wait(waits: Waits, minutes: int, is_busy: Callable[[], bool]) -> bool:
         failures = 0
         return busy
 
-    return _poll(waits, minutes, is_busy_or_failed)
+    return _poll(waits, end, is_busy_or_failed)
 
 
 def _ci_is_slow(job: Job, head: str) -> ReleaseError:
@@ -248,9 +292,8 @@ def _ci_is_slow(job: Job, head: str) -> ReleaseError:
     )
 
 
-def _poll(waits: Waits, minutes: int, is_busy: Callable[[], bool]) -> bool:
+def _poll(waits: Waits, end: float, is_busy: Callable[[], bool]) -> bool:
     """Ask until `is_busy` is false. Returns `False` when the time is over."""
-    end = time.monotonic() + minutes * 60
     while is_busy():
         if time.monotonic() >= end:
             return False
@@ -259,7 +302,7 @@ def _poll(waits: Waits, minutes: int, is_busy: Callable[[], bool]) -> bool:
 
 
 def _running(job: Job, workflow: str, sha: str, ref: str) -> Callable[[], bool]:
-    start_end = time.monotonic() + job.waits.start_minutes * 60
+    start_end = end_of(job.waits.start_minutes)
 
     def is_running() -> bool:
         result = job.forge.run_result(workflow, sha, ref)
@@ -334,22 +377,32 @@ def _unfinished_pr(job: Job) -> VersionPr | None:
     return None if job.forge.release_state(pr.version) == "published" else pr
 
 
+def _abandoned(job: Job, pr: VersionPr) -> str | None:
+    """The reason that a merged version can never get its tag, or `None` when it still can."""
+    is_tagged = remote.commit_of(job.repo, f"refs/tags/{pr.version.tag}") is not None
+    # A person who pushes the tag by hand accepts the version.
+    return None if pr.state == "open" or is_tagged else _ci_problem(job, pr)
+
+
+def _ci_problem(job: Job, pr: VersionPr) -> str | None:
+    workflow = job.config.ci_workflow
+    problem = {
+        "failure": "failed",
+        "cancelled": "was cancelled",
+        "none": "has no run",
+    }.get(job.forge.run_result(workflow, pr.head, version_branch(job.branch)))
+    return None if problem is None else f"{workflow} {problem} on its version commit {pr.head}"
+
+
 def _keep_or_close(job: Job, pr: VersionPr) -> VersionPr | None:
     if job.plan.asked and job.plan.asked != pr.version:
         reason = f"A person asked for {job.plan.asked}."
     elif _has_conflict(job, pr):
         reason = f"It conflicts with {job.branch}. This run starts again from there."
+    elif problem := _ci_problem(job, pr):
+        reason = f"{problem}. This run starts again from {job.branch}."
     else:
-        workflow = job.config.ci_workflow
-        result = job.forge.run_result(workflow, pr.head, version_branch(job.branch))
-        problem = {
-            "failure": "failed",
-            "cancelled": "was cancelled",
-            "none": "has no run",
-        }.get(result)
-        if problem is None:
-            return pr
-        reason = f"{workflow} {problem}. This run starts again from {job.branch}."
+        return pr
     _check_head(job)
     job.forge.close_pr(pr, reason)
     # A full fetch can move the branch away from the commit that the plan is for.
@@ -365,7 +418,7 @@ def _has_conflict(job: Job, pr: VersionPr) -> bool:
         return found[-1] is None
 
     # GitHub starts to compute the answer at the first question.
-    _poll(job.waits, 1, is_unknown)
+    _poll(job.waits, end_of(1), is_unknown)
     return found[-1] is True
 
 
@@ -409,6 +462,8 @@ def _worktree(repo: Path, commit: str) -> Generator[Path]:
 def _version_commit(job: Job, root: Path, version: Version, changes: str) -> str:
     path = root / CHANGELOG
     before = path.read_text(encoding="utf-8", newline="") if path.exists() else ""
+    for dropped in _abandoned_versions(job):
+        before = remove(before, dropped)
     text = insert(before, version, datetime.now(UTC).date(), changes)
     path.write_text(text, encoding="utf-8", newline="")
     set_version(root, job.config, version)
@@ -420,6 +475,21 @@ def _version_commit(job: Job, root: Path, version: Version, changes: str) -> str
     message = version_subject(version)
     git(root, "commit", "--quiet", "--allow-empty", "-m", message, env=remote.git_env())
     return git(root, "rev-parse", "HEAD")
+
+
+def _abandoned_versions(job: Job) -> list[Version]:
+    """The versions that this app committed to the branch, and that got no tag."""
+    ours = _email(git(job.repo, "var", "GIT_COMMITTER_IDENT"))
+    return [
+        version
+        for commit, version in untagged_versions(job.repo, _planned_head(job))
+        # Another tool can leave version commits with no tag, and its sections must stay.
+        if git(job.repo, "log", "-1", "--format=%ce", commit) == ours
+    ]
+
+
+def _email(identity: str) -> str:
+    return identity.partition("<")[2].partition(">")[0]
 
 
 def _check_section(path: Path, version: Version) -> None:
@@ -434,7 +504,7 @@ def _check_section(path: Path, version: Version) -> None:
 
 def _merge(job: Job, pr: VersionPr) -> None:
     _check_version_ci(job, pr)
-    if not _poll(job.waits, job.waits.merge_minutes, lambda: not job.forge.merge_pr(pr)):
+    if not _poll(job.waits, end_of(job.waits.merge_minutes), lambda: not job.forge.merge_pr(pr)):
         raise ReleaseError(
             f"Cannot merge the pull request #{pr.number} of {pr.version}: a required check or "
             f"review is missing, or {job.branch} did not stop to change. Look at the pull request. "

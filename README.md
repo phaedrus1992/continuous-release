@@ -203,6 +203,7 @@ Correct the problem, then start the workflow again, or wait for the next week.
 | --- | --- |
 | CI failed on the head of the branch | Correct the branch. |
 | CI failed on the pull request | Correct the branch. The next run closes the pull request and starts again. |
+| Someone merged the pull request, but CI did not pass | Correct the branch. The next run makes a new version commit, with the same version or a higher one. To release the merged commit as it is, push the tag `vX.Y.Z` on it by hand. |
 | CI has no run | Check that the CI workflow runs on a push to the branch and on a pull request. |
 | A required check or review is missing | Look at the pull request. Let the app merge with no review, or close the pull request to start again. |
 | The branch does not contain the version commit | Turn off squash and rebase merges. Merge the version commit into the branch with a merge commit. |

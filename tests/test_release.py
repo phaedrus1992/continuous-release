@@ -543,19 +543,91 @@ def test_each_ci_question_names_the_branch_of_the_run(world):
     assert set(world.forge.refs) == {"main", "continuous-release/main", "v2.5.0"}
 
 
-@pytest.mark.parametrize("result", ["failure", "cancelled", "none"])
-def test_version_pr_that_a_person_merged_before_its_ci_is_not_tagged(world, result):
-    world.commit("feat: x")
-    release.propose(job(world))
+def merge_by_hand(world, result):
+    """A person merges the open version PR, and CI on its version commit has `result`."""
     pr = world.forge.version_pr("main")
     world.forge.results["ci.yml", pr.head] = result
     world.forge.merge_pr(pr)
-    with pytest.raises(ReleaseError, match=r"ci\.yml.*#1"):
-        release.land(job(world))
+    return pr
+
+
+@pytest.mark.parametrize("result", ["failure", "cancelled", "none"])
+def test_merged_version_pr_without_green_ci_gives_its_version_to_the_next_run(
+    world, result, capsys
+):
+    world.commit("feat: x")
+    proposed = release.propose(job(world))
+    old = merge_by_hand(world, result)
+    with pytest.raises(ReleaseError, match=r"2\.5\.0.*#1.*next run"):
+        release.land(replace(job(world), proposed=proposed))
     assert world.releases() == [V("2.4.1")]
     assert world.forge.releases == {}
-    world.forge.results.clear()
+    world.commit("fix: repair")
+    capsys.readouterr()
     assert world.release("main") == V("2.5.0")
+    assert "#1" in capsys.readouterr().out
+    assert world.tag_target("v2.5.0") != old.head
+    assert "repair" in world.notes("2.5.0")
+    assert world.file("main", "CHANGELOG.md").count("## [") == 1
+    assert world.release("main") is None
+
+
+def test_higher_version_removes_the_section_of_the_abandoned_one(world):
+    world.commit("feat: x")
+    release.propose(job(world))
+    merge_by_hand(world, "failure")
+    world.commit("feat!: y")
+    assert world.release("main") == V("3.0.0")
+    changelog = world.file("v3.0.0", "CHANGELOG.md")
+    assert changelog.count("## [") == 1 and "## [3.0.0]" in changelog
+    assert world.file("v3.0.0", "VERSION") == "3.0.0"
+    assert world.release("main") is None
+
+
+def test_abandoned_version_still_needs_a_green_branch(world):
+    world.commit("feat: x")
+    release.propose(job(world))
+    merge_by_hand(world, "failure")
+    world.forge.results["ci.yml", world.head("main")] = "failure"
+    with pytest.raises(ReleaseError, match="head of main"):
+        world.release("main")
+    assert len(world.forge.bodies) == 1
+
+
+def test_merged_version_pr_with_a_running_ci_is_not_abandoned(world):
+    world.commit("feat: x")
+    release.propose(job(world))
+    pr = merge_by_hand(world, "running")
+    world.origin.git("update-ref", "-d", "refs/heads/continuous-release/main")
+    assert release.propose(job(world)) == V("2.5.0")
+    world.forge.asked.clear()
+    world.forge.results = Answers("running", "running", "success")
+    release.wait_for_ci(job(world))
+    assert set(world.forge.asked) == {("ci.yml", pr.head)}
+    assert world.release("main") == V("2.5.0")
+    assert world.tag_target("v2.5.0") == pr.head
+
+
+def test_tag_that_a_person_pushed_accepts_the_merged_version(world):
+    world.commit("feat: x")
+    release.propose(job(world))
+    pr = merge_by_hand(world, "failure")
+    world.origin.git("update-ref", "refs/tags/v2.5.0", pr.head)
+    assert world.release("main") == V("2.5.0")
+    assert world.tag_target("v2.5.0") == pr.head
+
+
+def test_abandoned_asked_version_with_nothing_to_release_is_no_error(world):
+    world.mark((2, 4), CUT)
+    release.propose(replace(job(world), plan=asked_plan(world, "3.0.0")))
+    merge_by_hand(world, "failure")
+    assert world.release("main") is None
+    assert world.release("main", asked="3.0.0") == V("3.0.0")
+
+
+def asked_plan(world, version):
+    request = Request("main", V(version))
+    return plan_branch(world.run.path, world.config, request, world.today)
 
 
 @pytest.mark.parametrize("phase", [release.land, release.publish])
@@ -625,3 +697,28 @@ def test_deleted_lts_branch_does_not_free_its_quarter(world):
     world.release("main")
     world.origin.git("update-ref", "-d", "refs/heads/release/2.4.x")
     assert job(world).plan.cut is None
+
+
+def test_is_replaced_goes_on_after_a_failed_read(world):
+    world.commit("feat: x")
+    state = job(world)
+    world.commit("fix: more")
+    world.forge.results = Unstable(None, None, "cancelled")
+    assert release.is_replaced(state) is True
+
+
+def test_is_replaced_with_nothing_to_release_does_not_ask(world):
+    world.commit("docs: x")
+    assert release.is_replaced(job(world)) is False
+    assert world.forge.asked == []
+
+
+def test_changelog_section_of_another_tool_stays(world, monkeypatch):
+    """A project can hold version commits with no tag from the time before this tool."""
+    text = "# Changelog\n\n## [2.4.9] - 2026-01-06\n\n- by another tool\n"
+    with monkeypatch.context() as patch:
+        patch.setenv("GIT_COMMITTER_EMAIL", "other@example.com")
+        world.write("CHANGELOG.md", text, "chore(release): 2.4.9")
+    world.commit("feat: x")
+    world.release("main")
+    assert "- by another tool" in world.file("v2.5.0", "CHANGELOG.md")

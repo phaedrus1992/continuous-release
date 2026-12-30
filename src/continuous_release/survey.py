@@ -112,13 +112,25 @@ def has_unfinished_release(repo: Path, forge: Forge, branch: str) -> bool:
         return True
     ref = tracking_ref(branch)
     last = last_release(repo, ref)
-    span = ref if last is None else f"{last.tag}..{ref}"
-    started = {subject_version(line) for line in _subjects(repo, span)} - {None}
-    if started - set(all_releases(repo)):
+    if untagged_versions(repo, ref):
         return True
     if last is None or subject_version(_subjects(repo, "-1", last.tag)[0]) != last:
         return False
     return forge.release_state(last) != "published"
+
+
+def untagged_versions(repo: Path, ref: str) -> list[tuple[str, Version]]:
+    """The version commits of `ref` after its last release that have no tag, newest first."""
+    last = last_release(repo, ref)
+    span = ref if last is None else f"{last.tag}..{ref}"
+    tagged = set(all_releases(repo))
+    found = []
+    for line in git(repo, "log", "--topo-order", "--format=%H %s", span).splitlines():
+        commit, _, subject = line.partition(" ")
+        version = subject_version(subject)
+        if version is not None and version not in tagged and (last is None or version > last):
+            found.append((commit, version))
+    return found
 
 
 def _commit(repo: Path, request: Request) -> str:
