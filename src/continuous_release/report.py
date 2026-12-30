@@ -3,8 +3,12 @@
 import os
 import re
 
+from continuous_release.forge import BODY_LIMIT
 from continuous_release.plan import BranchPlan
 from continuous_release.versions import Version
+
+# The alert must fit in an issue, with its code block and its link complete.
+_PROBLEM_LIMIT = BODY_LIMIT // 3
 
 
 def plan_markdown(plans: list[BranchPlan], changes: dict[str, str]) -> str:
@@ -25,6 +29,7 @@ def plan_markdown(plans: list[BranchPlan], changes: dict[str, str]) -> str:
 def alert_markdown(branch: str, problem: str) -> str:
     """The text of one alert, with a link to the run."""
     # An error can hold the output of a tool, so it must stay inside its code block.
+    problem = problem[:_PROBLEM_LIMIT]
     longest = max((len(ticks) for ticks in re.findall(r"`+", problem)), default=0)
     fence = "`" * max(3, longest + 1)
     text = f"The release of `{branch}` failed:\n\n{fence}\n{problem}\n{fence}\n"

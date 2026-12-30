@@ -17,9 +17,9 @@ ALERT_LABEL = "release-alert"
 _REPO = re.compile(r"[A-Za-z0-9-]+/[A-Za-z0-9_.-]+")
 _SUBJECT = "chore(release): "
 # GitHub refuses a longer issue, pull request, or release text.
-_BODY_LIMIT = 60_000
+BODY_LIMIT = 60_000
 _CUT_NOTE = "\n\nThe rest is in CHANGELOG.md."
-_CHECK_IS_MISSING = re.compile(
+_MERGE_CAN_WORK_LATER = re.compile(
     r"base branch policy prohibits the merge|required status checks? .*expected"
     r"|base branch was modified",
     re.IGNORECASE,
@@ -66,8 +66,15 @@ class Forge(Protocol):
         """Close the PR with a comment, and delete its branch."""
         ...
 
+    def has_conflict(self, pr: VersionPr) -> bool:
+        """True when GitHub cannot merge the PR because the base branch changed the same lines."""
+        ...
+
     def merge_pr(self, pr: VersionPr) -> bool:
-        """Merge with a merge commit. `False` when GitHub says that a check is still missing."""
+        """Merge with a merge commit.
+
+        `False` when GitHub says that a check is still missing, or that the base branch moved.
+        """
         ...
 
     def release_state(self, version: Version) -> ReleaseState:
@@ -111,9 +118,10 @@ def subject_version(message: str) -> Version | None:
     if not subject.startswith(_SUBJECT):
         return None
     try:
-        return Version.parse(subject.removeprefix(_SUBJECT))
+        version = Version.parse(subject.removeprefix(_SUBJECT))
     except ValueError:
         return None
+    return version if subject == version_subject(version) else None
 
 
 class GhForge:
@@ -131,13 +139,14 @@ class GhForge:
     def run_result(self, workflow: str, sha: str, ref: str | None = None) -> RunResult:
         runs = [
             item
-            for item in self._runs(sha, "--workflow", workflow)
-            if ref is None or item["headBranch"] == ref
+            for item in self._runs(sha)
+            if item["path"].split("@")[0] == f".github/workflows/{workflow}"
+            and (ref is None or item["head_branch"] == ref)
         ]
         # A push run and a pull request run of one commit can hold different jobs.
         newest = {
             item["event"] if ref is None else ref: item
-            for item in sorted(runs, key=lambda item: item["createdAt"])
+            for item in sorted(runs, key=lambda item: item["created_at"])
             if item["conclusion"] != "skipped"
         }.values()
         if not newest:
@@ -172,6 +181,8 @@ class GhForge:
                 f"Cannot read the version of the pull request #{number}: its head commit is not "
                 "a version commit. Close the pull request, and delete its branch"
             )
+        if is_open:
+            self._check_pusher(number, version_branch(branch), head)
         return VersionPr(number, head, version, "open" if is_open else "merged")
 
     def open_pr(self, branch: str, version: Version, body: str) -> VersionPr:
@@ -191,6 +202,11 @@ class GhForge:
             ["pr", "close", str(pr.number), "--comment", reason, "--delete-branch"], *self._in_repo
         )
 
+    def has_conflict(self, pr: VersionPr) -> bool:
+        # The value is null while GitHub computes it.
+        text = self._gh(["api", f"repos/{self._repo}/pulls/{pr.number}"])
+        return json.loads(text)["mergeable"] is False
+
     def merge_pr(self, pr: VersionPr) -> bool:
         try:
             self._gh(
@@ -198,7 +214,7 @@ class GhForge:
                 *self._in_repo,
             )
         except CommandError as error:
-            if _CHECK_IS_MISSING.search(str(error)):
+            if _MERGE_CAN_WORK_LATER.search(str(error)):
                 return False
             raise
         return True
@@ -238,7 +254,7 @@ class GhForge:
         if number is not None:
             command = ["issue", "comment", str(number), "--body-file", "-"]
         else:
-            about = "A release of continuous-release failed"
+            about = "A release of this project failed"
             self._gh(
                 ["label", "create", ALERT_LABEL, "--force", "--color", "B60205"],
                 *("--description", about),
@@ -247,7 +263,7 @@ class GhForge:
             title = _alert_title(branch)
             command = ["issue", "create", "--title", title, "--label", ALERT_LABEL]
             command += ["--body-file", "-"]
-        self._gh(command, *self._in_repo, text=_fit(text))
+        self._gh(command, *self._in_repo, text=text)
 
     def clear_alert(self, branch: str) -> None:
         number = self._alert(branch)
@@ -260,17 +276,44 @@ class GhForge:
         return ("--repo", self._repo)
 
     def _is_ours(self, item: dict[str, Any]) -> bool:
-        source = item["head"]["repo"]
-        if source is None or source["full_name"].lower() != self._repo.lower():
+        if not self._is_here(item["head"]["repo"]):
             return False
         if self._app is None:
             return item["user"]["type"] == "Bot"
         return item["user"]["login"] == f"{self._app}[bot]"
 
-    def _runs(self, sha: str, *extra: str) -> list[dict[str, Any]]:
-        fields = "status,conclusion,createdAt,headBranch,event"
-        command = ["run", "list", "--commit", sha, "--limit", "100", "--json", fields]
-        return json.loads(self._gh(command, *extra, *self._in_repo))
+    def _is_here(self, source: dict[str, Any] | None) -> bool:
+        return source is not None and source["full_name"].lower() == self._repo.lower()
+
+    def _check_pusher(self, number: int, name: str, head: str) -> None:
+        # The app merges with no review, so a commit of another person must not get in this way.
+        if self._app is None:
+            return
+        pushes = json.loads(
+            self._gh(
+                ["api", "--method", "GET", f"repos/{self._repo}/activity"],
+                *("-f", f"ref=refs/heads/{name}", "-F", "per_page=100"),
+            )
+        )
+        login = f"{self._app}[bot]"
+        if not any(
+            item["after"] == head and item["actor"] and item["actor"]["login"] == login
+            for item in pushes
+        ):
+            raise ForgeError(
+                f"Cannot use the pull request #{number}: {login} did not push its head commit "
+                f"{head}. Look at that commit. Then close the pull request, and delete its branch"
+            )
+
+    def _runs(self, sha: str) -> list[dict[str, Any]]:
+        """The workflow runs of `sha` in this repo. A fork can hold a run of the same commit."""
+        found = json.loads(
+            self._gh(
+                ["api", "--method", "GET", f"repos/{self._repo}/actions/runs"],
+                *("-f", f"head_sha={sha}", "-F", "per_page=100"),
+            )
+        )
+        return [item for item in found["workflow_runs"] if self._is_here(item["head_repository"])]
 
     def _alert(self, branch: str) -> int | None:
         command = ["issue", "list", "--label", ALERT_LABEL, "--state", "open", "--limit", "100"]
@@ -292,4 +335,4 @@ def _alert_title(branch: str) -> str:
 
 
 def _fit(text: str) -> str:
-    return text if len(text) <= _BODY_LIMIT else text[:_BODY_LIMIT] + _CUT_NOTE
+    return text if len(text) <= BODY_LIMIT else text[:BODY_LIMIT] + _CUT_NOTE

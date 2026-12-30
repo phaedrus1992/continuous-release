@@ -286,3 +286,11 @@ def test_plan_help_documents_the_json(capsys):
         assert f"{name}:" in text
     example = text[text.index("{") : text.rindex("}") + 1]
     Draft202012Validator(schema).validate(json.loads(example))
+
+
+def test_long_error_keeps_its_block_and_the_link(project, monkeypatch):
+    monkeypatch.setenv("ALERT_TEXT", "x" * 200_000)
+    assert cli.main(["alert", "--branch", "main", "--text-env", "ALERT_TEXT"]) == 0
+    text = project.forge.alerts["main"][0]
+    assert len(text) < 60_000
+    assert "x\n```\n" in text and "/actions/runs/42" in text

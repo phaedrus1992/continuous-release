@@ -38,6 +38,7 @@ class FakeForge:
     releases: dict[Version, FakeRelease] = field(default_factory=dict)
     latest: Version | None = None
     alerts: dict[str, list[str]] = field(default_factory=dict)
+    conflicts: set[int] = field(default_factory=set)
     active: list[bool] = field(default_factory=list)
     asked: list[tuple[str, str]] = field(default_factory=list)
 
@@ -70,6 +71,9 @@ class FakeForge:
         self.prs.remove((base, pr))
         self.closed.append((pr.number, reason))
         self.git("update-ref", "-d", f"refs/heads/{version_branch(base)}")
+
+    def has_conflict(self, pr: VersionPr) -> bool:
+        return pr.number in self.conflicts
 
     def merge_pr(self, pr: VersionPr) -> bool:
         if self.before_merge is not None:
