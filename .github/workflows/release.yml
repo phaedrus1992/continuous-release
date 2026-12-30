@@ -1,0 +1,245 @@
+# Reusable. The README has the caller workflow to copy.
+name: Release
+
+on:
+  workflow_call:
+    inputs:
+      branch:
+        description: "The branch to release: all, main, or release/X.Y.x"
+        type: string
+        default: all
+      dry-run:
+        description: Show the plan in the job summary, and write nothing
+        type: boolean
+        default: false
+      version:
+        description: The version to release from main. Empty lets the commits decide
+        type: string
+        default: ""
+      app-client-id:
+        description: The client ID of the GitHub App that releases
+        type: string
+        required: true
+    secrets:
+      app-private-key:
+        description: The private key of the GitHub App
+        required: true
+
+permissions: {}
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  plan:
+    name: Plan
+    # A manual run works while the schedule is paused.
+    if: github.event_name != 'schedule' || vars.RELEASES_PAUSED != 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      actions: read
+      contents: read
+      issues: write # for the alert
+    outputs:
+      branches: ${{ steps.plan.outputs.branches }}
+    steps:
+      - name: Check out the project
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          fetch-depth: 0
+          path: project
+          persist-credentials: false
+      - name: Check out continuous-release
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: tool
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: 0.14.0
+          enable-cache: false
+          ignore-empty-workdir: true
+      - name: Install cr
+        run: uv sync --directory tool --locked --no-dev
+
+      - name: Plan the releases
+        id: plan
+        working-directory: project
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BRANCH: ${{ inputs.branch }}
+          VERSION: ${{ inputs.version }}
+        run: |
+          cr="$GITHUB_WORKSPACE/tool/.venv/bin/cr"
+          args=(--branch "$BRANCH")
+          if [[ -n "$VERSION" ]]; then
+            args+=(--version "$VERSION")
+          fi
+          "$cr" plan "${args[@]}" >>"$GITHUB_STEP_SUMMARY"
+          "$cr" plan "${args[@]}" --json >"$RUNNER_TEMP/plan.json"
+          branches=$(jq -c '[.plans[] | select(.work) | .branch]' "$RUNNER_TEMP/plan.json")
+          echo "branches=$branches" >>"$GITHUB_OUTPUT"
+
+      - name: Raise the alert
+        if: failure() && !inputs.dry-run
+        working-directory: project
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BRANCH: ${{ inputs.branch }}
+          ALERT_TEXT: The plan job failed. Its log has the reason.
+        run: |
+          "$GITHUB_WORKSPACE/tool/.venv/bin/cr" alert --branch "$BRANCH" --text-env ALERT_TEXT
+
+  release:
+    name: Release ${{ matrix.branch }}
+    needs: plan
+    if: ${{ !inputs.dry-run && needs.plan.outputs.branches != '[]' }}
+    runs-on: ubuntu-latest
+    # The three waits take at most 300 minutes. A job that reaches its limit gives no alert.
+    timeout-minutes: 350
+    permissions:
+      actions: read
+      contents: read
+      issues: write # for the alert
+    strategy:
+      fail-fast: false
+      matrix:
+        branch: ${{ fromJSON(needs.plan.outputs.branches) }}
+    concurrency:
+      group: continuous-release-${{ matrix.branch }}
+      cancel-in-progress: false
+    env:
+      BRANCH: ${{ matrix.branch }}
+      VERSION: ${{ matrix.branch == 'main' && inputs.version || '' }}
+    steps:
+      - name: Check out the project
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          fetch-depth: 0
+          path: project
+          persist-credentials: false
+      - name: Check out continuous-release
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: tool
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: 0.14.0
+          enable-cache: false
+          ignore-empty-workdir: true
+      - name: Install cr
+        run: uv sync --directory tool --locked --no-dev
+
+      # An app token expires after one hour, so each phase gets a new one, and no phase waits.
+      - name: Wait for CI
+        working-directory: project
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          "$GITHUB_WORKSPACE/tool/.venv/bin/cr" wait --branch "$BRANCH" --for ci
+
+      - name: Make the token to propose
+        id: propose-token
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        with:
+          client-id: ${{ inputs.app-client-id }}
+          private-key: ${{ secrets.app-private-key }}
+          permission-actions: read
+          permission-checks: read
+          permission-contents: write
+          permission-issues: write
+          permission-pull-requests: write
+          permission-workflows: write
+      - name: Cut the LTS branch and open the version PR
+        id: propose
+        working-directory: project
+        env:
+          GH_TOKEN: ${{ steps.propose-token.outputs.token }}
+          CR_APP_SLUG: ${{ steps.propose-token.outputs.app-slug }}
+          GIT_AUTHOR_NAME: ${{ steps.propose-token.outputs.app-slug }}[bot]
+          GIT_AUTHOR_EMAIL: ${{ steps.propose-token.outputs.app-slug }}[bot]@users.noreply.github.com
+          GIT_COMMITTER_NAME: ${{ steps.propose-token.outputs.app-slug }}[bot]
+          GIT_COMMITTER_EMAIL: ${{ steps.propose-token.outputs.app-slug }}[bot]@users.noreply.github.com
+        run: |
+          "$GITHUB_WORKSPACE/tool/.venv/bin/cr" release --branch "$BRANCH" \
+            ${VERSION:+--version "$VERSION"} --phase propose
+
+      - name: Wait for CI on the version PR
+        working-directory: project
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          "$GITHUB_WORKSPACE/tool/.venv/bin/cr" wait --branch "$BRANCH" --for ci
+
+      - name: Make the token to land
+        id: land-token
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        with:
+          client-id: ${{ inputs.app-client-id }}
+          private-key: ${{ secrets.app-private-key }}
+          permission-actions: read
+          permission-checks: read
+          permission-contents: write
+          permission-issues: write
+          permission-pull-requests: write
+          permission-workflows: write
+      - name: Merge the version PR and push the tag
+        id: land
+        working-directory: project
+        env:
+          GH_TOKEN: ${{ steps.land-token.outputs.token }}
+          CR_APP_SLUG: ${{ steps.land-token.outputs.app-slug }}
+        run: |
+          "$GITHUB_WORKSPACE/tool/.venv/bin/cr" release --branch "$BRANCH" \
+            ${VERSION:+--version "$VERSION"} --phase land
+
+      - name: Wait for the publish workflow
+        working-directory: project
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          "$GITHUB_WORKSPACE/tool/.venv/bin/cr" wait --branch "$BRANCH" --for publish
+
+      - name: Make the token to publish
+        id: publish-token
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        with:
+          client-id: ${{ inputs.app-client-id }}
+          private-key: ${{ secrets.app-private-key }}
+          permission-actions: read
+          permission-checks: read
+          permission-contents: write
+          permission-issues: write
+          permission-pull-requests: write
+          permission-workflows: write
+      - name: Publish the release
+        id: publish
+        working-directory: project
+        env:
+          GH_TOKEN: ${{ steps.publish-token.outputs.token }}
+          CR_APP_SLUG: ${{ steps.publish-token.outputs.app-slug }}
+        run: |
+          "$GITHUB_WORKSPACE/tool/.venv/bin/cr" release --branch "$BRANCH" \
+            ${VERSION:+--version "$VERSION"} --phase publish
+
+      # A failed `cr release` raises the alert itself. This step covers each other failure, such as
+      # an app token that cannot be made, so it uses the token of the workflow.
+      - name: Raise the alert
+        if: >-
+          failure() && steps.propose.outputs.alerted != 'true' &&
+          steps.land.outputs.alerted != 'true' && steps.publish.outputs.alerted != 'true'
+        working-directory: project
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ALERT_TEXT: The release job failed outside a release step. Its log has the reason.
+        run: |
+          "$GITHUB_WORKSPACE/tool/.venv/bin/cr" alert --branch "$BRANCH" --text-env ALERT_TEXT

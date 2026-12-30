@@ -14,7 +14,7 @@ from continuous_release.cliff import CliffError, change_list
 from continuous_release.commands import CommandError, git
 from continuous_release.config import ConfigError, load_config
 from continuous_release.forge import Forge, ForgeError, GhForge
-from continuous_release.history import all_releases, branch_line
+from continuous_release.history import branch_line
 from continuous_release.messages import check_message
 from continuous_release.plan import BranchPlan, to_json
 from continuous_release.release import Job, ReleaseError, Waits
@@ -24,7 +24,8 @@ from continuous_release.version_files import VersionFileError
 from continuous_release.versions import Version
 
 ALL = "all"
-WAITS = Waits(poll_seconds=20, ci_minutes=120, publish_minutes=180)
+# The release job has two waits for CI and one for the publish run, and ends at 350 minutes.
+WAITS = Waits(poll_seconds=20, ci_minutes=90, publish_minutes=120)
 ERRORS = (
     *(CliffError, CommandError, ConfigError, ForgeError, ReleaseError, VersionFileError),
     *(ValueError, KeyError, OSError),
@@ -102,7 +103,9 @@ def _parser() -> argparse.ArgumentParser:
     check.add_argument("range", help="such as BASE..HEAD")
     check.set_defaults(command=_check_messages, needs_repo=False)
 
-    highest = commands.add_parser("is-highest", help="print true when no release tag is higher")
+    highest = commands.add_parser(
+        "is-highest", help="print true when origin has no higher release tag"
+    )
     highest.add_argument("tag", type=_version)
     highest.set_defaults(command=_is_highest, needs_repo=False)
     return parser
@@ -216,7 +219,8 @@ def _check_messages(args: argparse.Namespace) -> int:
 
 
 def _is_highest(args: argparse.Namespace) -> int:
-    print("true" if all(args.tag >= other for other in all_releases(Path.cwd())) else "false")
+    others = remote.origin_releases(Path.cwd())
+    print("true" if all(args.tag >= other for other in others) else "false")
     return 0
 
 

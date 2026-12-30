@@ -37,3 +37,21 @@ language = "system"
 pass_filenames = false
 always_run = true
 stages = ["pre-push"]
+
+[[repos.hooks]]
+id = "actionlint"
+name = "actionlint"
+entry = "uv run actionlint"
+language = "system"
+files = "^\\.github/workflows/"
+pass_filenames = false
+stages = ["pre-commit", "pre-push"]
+
+[[repos.hooks]]
+id = "zizmor"
+name = "zizmor"
+entry = "uv run zizmor --offline ."
+language = "system"
+files = "^(\\.github/workflows|actions)/"
+pass_filenames = false
+stages = ["pre-commit", "pre-push"]

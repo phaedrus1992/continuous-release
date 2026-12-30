@@ -27,12 +27,12 @@ class LtsMark:
 
 def all_releases(repo: Path) -> list[Version]:
     """Every release tag of the repo, lowest first."""
-    return _versions(git(repo, "tag", "--list", "v*"))
+    return tag_versions(git(repo, "tag", "--list", "v*"))
 
 
 def last_release(repo: Path, ref: str) -> Version | None:
     """The highest release tag that `ref` contains."""
-    return max(_versions(git(repo, "tag", "--list", "v*", "--merged", ref)), default=None)
+    return max(tag_versions(git(repo, "tag", "--list", "v*", "--merged", ref)), default=None)
 
 
 def lts_marks(repo: Path) -> list[LtsMark]:
@@ -70,7 +70,8 @@ def _line(text: str) -> tuple[int, int] | None:
         return None
 
 
-def _versions(names: str) -> list[Version]:
+def tag_versions(names: str) -> list[Version]:
+    """The release tags in a list of tag names, one per line, lowest first."""
     found = []
     for name in names.splitlines():
         try:

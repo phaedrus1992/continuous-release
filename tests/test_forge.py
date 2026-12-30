@@ -112,8 +112,14 @@ def test_pr_with_another_head_commit_names_the_pr(gh, forge, subject):
         forge.version_pr("main")
 
 
-def run(result, created, *, status="completed", branch="main"):
-    return {"status": status, "conclusion": result, "createdAt": created, "headBranch": branch}
+def run(result, created, *, status="completed", branch="main", event="push"):
+    return {
+        "status": status,
+        "conclusion": result,
+        "createdAt": created,
+        "headBranch": branch,
+        "event": event,
+    }
 
 
 @pytest.mark.parametrize(
@@ -139,6 +145,29 @@ def test_newest_run_decides(gh, forge, runs, want):
     argv = gh.argv("run", "list")
     assert argv[argv.index("--workflow") + 1] == "ci.yml"
     assert argv[argv.index("--commit") + 1] == SHA
+
+
+@pytest.mark.parametrize(
+    ("push", "pull_request", "want"),
+    [
+        (run("failure", "1"), run("success", "2", event="pull_request"), "failure"),
+        (run("", "1", status="queued"), run("success", "2", event="pull_request"), "running"),
+        (run("success", "1"), run("skipped", "2", event="pull_request"), "success"),
+        (run("success", "1"), run("success", "2", event="pull_request"), "success"),
+    ],
+)
+def test_each_event_counts(gh, forge, push, pull_request, want):
+    gh.on("run", "list", out=[pull_request, push])
+    assert forge.run_result("ci.yml", SHA) == want
+
+
+def test_run_by_hand_on_the_tag_repairs_a_failed_publish(gh, forge):
+    runs = [
+        run("failure", "1", branch="v2.5.0"),
+        run("success", "2", branch="v2.5.0", event="workflow_dispatch"),
+    ]
+    gh.on("run", "list", out=runs)
+    assert forge.run_result("publish.yml", SHA, ref="v2.5.0") == "success"
 
 
 def test_run_of_another_ref_does_not_count(gh, forge):

@@ -44,7 +44,10 @@ class Forge(Protocol):
     """The GitHub state that a release reads and writes."""
 
     def run_result(self, workflow: str, sha: str, ref: str | None = None) -> RunResult:
-        """The newest run of `workflow` on `sha`, and on the branch or tag `ref` when given."""
+        """The result of `workflow` on `sha`, and on the branch or tag `ref` when given.
+
+        The newest run decides. Without `ref`, that is the newest run of each event.
+        """
         ...
 
     def runs_active(self, sha: str) -> bool:
@@ -131,12 +134,17 @@ class GhForge:
             for item in self._runs(sha, "--workflow", workflow)
             if ref is None or item["headBranch"] == ref
         ]
-        if not runs:
+        # A push run and a pull request run of one commit can hold different jobs.
+        newest = {
+            item["event"] if ref is None else ref: item
+            for item in sorted(runs, key=lambda item: item["createdAt"])
+            if item["conclusion"] != "skipped"
+        }.values()
+        if not newest:
             return "none"
-        newest = max(runs, key=lambda item: item["createdAt"])
-        if newest["status"] != "completed":
+        if any(item["status"] != "completed" for item in newest):
             return "running"
-        return "success" if newest["conclusion"] == "success" else "failure"
+        return "success" if all(item["conclusion"] == "success" for item in newest) else "failure"
 
     def runs_active(self, sha: str) -> bool:
         return any(item["status"] != "completed" for item in self._runs(sha))
@@ -260,7 +268,7 @@ class GhForge:
         return item["user"]["login"] == f"{self._app}[bot]"
 
     def _runs(self, sha: str, *extra: str) -> list[dict[str, Any]]:
-        fields = "status,conclusion,createdAt,headBranch"
+        fields = "status,conclusion,createdAt,headBranch,event"
         command = ["run", "list", "--commit", sha, "--limit", "100", "--json", fields]
         return json.loads(self._gh(command, *extra, *self._in_repo))
 

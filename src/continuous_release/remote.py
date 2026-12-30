@@ -5,6 +5,8 @@ import os
 from pathlib import Path
 
 from continuous_release.commands import CommandError, git
+from continuous_release.history import tag_versions
+from continuous_release.versions import Version
 
 
 def git_env() -> dict[str, str]:
@@ -28,6 +30,12 @@ def fetch(repo: Path) -> None:
     """Make the branches and the tags of the local repo match origin."""
     branches = "+refs/heads/*:refs/remotes/origin/*"
     git(repo, "fetch", "--prune", "--force", "--tags", "origin", branches, env=git_env())
+
+
+def origin_releases(repo: Path) -> list[Version]:
+    """Every release tag that origin has now. A shallow clone is enough."""
+    lines = git(repo, "ls-remote", "--tags", "--refs", "origin", "v*", env=git_env()).splitlines()
+    return tag_versions("\n".join(line.partition("refs/tags/")[2] for line in lines))
 
 
 def push(repo: Path, source: str, ref: str, expected: str | None = None) -> None:

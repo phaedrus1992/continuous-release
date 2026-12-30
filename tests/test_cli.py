@@ -270,8 +270,8 @@ def test_check_messages_with_a_bad_range(project, capsys):
     ("tag", "want"), [("v2.5.0", "true"), ("v2.4.1", "false"), ("v2.4.2", "false")]
 )
 def test_is_highest(project, capsys, tag, want):
-    project.commit("feat: x")
-    project.release("main")
+    project.dev.git("push", "-q", "origin", "HEAD:refs/tags/v2.5.0", "HEAD:refs/tags/v2.10")
+    assert "v2.5.0" not in project.run.git("tag", "--list")
     capsys.readouterr()
     assert cli.main(["is-highest", tag]) == 0
     assert capsys.readouterr().out == f"{want}\n"
