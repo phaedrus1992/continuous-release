@@ -64,13 +64,13 @@ def _reverted(repo: Path, span: str) -> set[str]:
         if message.lower().startswith(("revert", "reapply"))
     }
     gone: set[str] = set()
+    # The log starts with the newest commit, so a revert that is gone takes nothing back.
     for commit, reverted in targets.items():
-        if commit not in gone:
-            gone.update(reverted)
-    for commit, reverted in targets.items():
-        firsts = [first for revert in reverted for first in targets.get(revert, [])]
-        # The change that comes back is in the span too, and it must not be in the list twice.
-        if messages[commit].startswith("Reapply") and messages.keys() & firsts:
+        if commit in gone:
+            continue
+        gone.update(reverted)
+        # A revert and the revert of it cancel each other. The first change keeps its state.
+        if reverted and targets.keys() >= set(reverted):
             gone.add(commit)
     return gone
 

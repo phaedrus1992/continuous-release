@@ -2,6 +2,8 @@ from datetime import date
 
 import pytest
 from conftest import Repo
+from hypothesis import given, settings
+from hypothesis import strategies as st
 
 from continuous_release.cliff import CliffError, change_list, next_version
 from continuous_release.history import last_release
@@ -238,3 +240,61 @@ def test_change_of_an_older_release_that_comes_back_is_released(repo):
     revert(repo, first, 'Revert "feat: x"')
     assert next_version(repo.path, "main") == Version(2, 5, 0)
     assert "- x (" in change_list(repo.path, "main", Version(2, 5, 0))
+
+
+def test_released_change_that_goes_and_comes_back_is_no_change(repo):
+    old = repo.commit("feat: x")
+    repo.tag("v2.4.1")
+    revert(repo, revert(repo, old, "feat: x"), 'Revert "feat: x"')
+    assert next_version(repo.path, "main") is None
+
+
+class Change:
+    """One change, and the last commit that made it or took it back."""
+
+    def __init__(self, repo, name, start):
+        self.repo, self.name, self.start = repo, name, start
+        self.subject = f"feat: {name}"
+        self.commit = repo.commit(self.subject)
+        self.toggles = 0
+        if start == "gone":
+            self.toggle()
+            self.toggles = 0
+
+    def toggle(self):
+        self.commit = revert(self.repo, self.commit, self.subject)
+        self.subject = revert_subject(self.subject)
+        self.toggles += 1
+
+    def wanted(self):
+        """The lines of the change list, from the state before and after the span alone."""
+        before = self.start == "released"
+        after = (self.start != "gone") == (self.toggles % 2 == 0)
+        if after and not before:
+            return [f"- {self.name}"]
+        # A new change that is gone again leaves its revert, so the branch can release a patch.
+        is_reverted = not after and self.start != "gone"
+        return [f"- feat: {self.name}"] if is_reverted else []
+
+
+@settings(max_examples=30, deadline=None)
+@given(
+    st.lists(st.sampled_from(["new", "released", "gone"]), min_size=1, max_size=3),
+    st.lists(st.integers(0, 2), max_size=7),
+)
+def test_change_list_depends_on_the_net_effect_of_the_reverts(tmp_path_factory, starts, toggles):
+    repo = Repo(tmp_path_factory.mktemp("reverts"))
+    repo.commit("feat: start")
+    old = [Change(repo, f"c{at}", start) for at, start in enumerate(starts) if start != "new"]
+    repo.tag("v2.4.1")
+    new = [Change(repo, f"c{at}", start) for at, start in enumerate(starts) if start == "new"]
+    changes = [*old, *new]
+    for at in toggles:
+        changes[at % len(changes)].toggle()
+    wanted = sorted(line for change in changes for line in change.wanted())
+    text = change_list(repo.path, "main", Version(9, 0, 0))
+    found = sorted(line.rsplit(" (", 1)[0] for line in text.splitlines() if line.startswith("- "))
+    assert found == wanted
+    is_minor = any(not line.startswith("- feat: ") for line in wanted)
+    want = Version(2, 5, 0) if is_minor else Version(2, 4, 2)
+    assert next_version(repo.path, "main") == (want if wanted else None)
