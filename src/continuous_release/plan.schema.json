@@ -1,0 +1,71 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "The plan of one run",
+  "type": "object",
+  "required": ["plans"],
+  "additionalProperties": false,
+  "properties": {
+    "plans": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/plan" }
+    }
+  },
+  "$defs": {
+    "version": {
+      "type": "string",
+      "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+$"
+    },
+    "optionalVersion": {
+      "anyOf": [{ "$ref": "#/$defs/version" }, { "type": "null" }]
+    },
+    "cut": {
+      "type": "object",
+      "required": ["line", "at", "reason"],
+      "additionalProperties": false,
+      "properties": {
+        "line": {
+          "description": "The minor line that gets an LTS branch.",
+          "type": "string",
+          "pattern": "^[0-9]+\\.[0-9]+$"
+        },
+        "at": {
+          "description": "The release that the LTS branch starts from.",
+          "$ref": "#/$defs/version"
+        },
+        "reason": { "enum": ["quarter", "major"] }
+      }
+    },
+    "plan": {
+      "type": "object",
+      "required": ["branch", "last", "version", "cut", "ends", "refused", "notice"],
+      "additionalProperties": false,
+      "properties": {
+        "branch": { "type": "string", "minLength": 1 },
+        "last": {
+          "description": "The last release of the branch.",
+          "$ref": "#/$defs/optionalVersion"
+        },
+        "version": {
+          "description": "The version to release, or null for no release.",
+          "$ref": "#/$defs/optionalVersion"
+        },
+        "cut": {
+          "description": "The LTS branch to create, or null.",
+          "anyOf": [{ "$ref": "#/$defs/cut" }, { "type": "null" }]
+        },
+        "ends": {
+          "description": "True when the support of the LTS branch is over.",
+          "type": "boolean"
+        },
+        "refused": {
+          "description": "The reason that the run cannot release this branch, or null.",
+          "type": ["string", "null"]
+        },
+        "notice": {
+          "description": "A message for the person that is not a failure, or null.",
+          "type": ["string", "null"]
+        }
+      }
+    }
+  }
+}
