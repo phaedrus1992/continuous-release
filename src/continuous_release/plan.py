@@ -35,7 +35,7 @@ class Cut:
 
 @dataclass(frozen=True)
 class BranchPlan:
-    """What one run does with one branch."""
+    """What one run does with one branch. `asked` is true when a person gave the version."""
 
     branch: str
     last: Version | None
@@ -44,6 +44,7 @@ class BranchPlan:
     ends: bool = False
     refused: str | None = None
     notice: str | None = None
+    asked: bool = False
 
     @property
     def has_work(self) -> bool:
@@ -63,7 +64,7 @@ def plan_main(
     state: BranchState, marks: list[LtsMark], today: date, asked: Version | None
 ) -> BranchPlan:
     """Plan the release and the cut of the main branch."""
-    plan = BranchPlan(state.name, state.last, asked or state.next)
+    plan = BranchPlan(state.name, state.last, asked or state.next, asked=asked is not None)
     last = state.last
     if last is None:
         return plan if asked else replace(plan, notice=_first_release_notice(state.name))

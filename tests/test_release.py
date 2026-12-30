@@ -1,0 +1,344 @@
+import time
+from dataclasses import replace
+from datetime import UTC, date, datetime
+from types import SimpleNamespace
+
+import pytest
+
+from continuous_release import release
+from continuous_release.commands import CommandError
+from continuous_release.release import ReleaseError
+from continuous_release.survey import plan_branch
+from continuous_release.versions import Version
+
+V = Version.parse
+CUT = date(2026, 4, 7)
+
+
+def job(world, branch="main"):
+    world.run.git("fetch", "-q", "--tags", "origin", "+refs/heads/*:refs/remotes/origin/*")
+    plan = plan_branch(world.run.path, world.config, branch, world.today)
+    return release.Job(world.run.path, world.forge, world.config, plan, world.waits)
+
+
+def test_release_of_main_from_start_to_end(world):
+    world.commit("feat: x")
+    assert world.release("main") == V("2.5.0")
+    assert world.forge.release_state(V("2.5.0")) == "published"
+    assert world.forge.latest == V("2.5.0")
+    assert world.tag_target("v2.5.0") == world.version_commit("main")
+    assert world.branches() == ["main", "release/2.4.x"]
+
+
+def test_version_commit_holds_the_files_and_the_notes(world):
+    world.commit("feat: x")
+    world.release("main")
+    today = datetime.now(UTC).date().isoformat()
+    assert world.file("v2.5.0", "VERSION") == "2.5.0"
+    changelog = world.file("v2.5.0", "CHANGELOG.md")
+    assert changelog.startswith(f"# Changelog\n\n## [2.5.0] - {today}\n\n### Added\n\n- x (")
+    assert world.notes("2.5.0") in changelog
+    assert world.forge.bodies[1] == world.notes("2.5.0")
+
+
+def test_the_checkout_of_the_runner_does_not_change(world):
+    world.commit("feat: x")
+    world.release("main")
+    assert world.run.git("status", "--porcelain") == ""
+    assert world.run.git("worktree", "list").count("\n") == 0
+
+
+def test_nothing_to_do(world):
+    world.mark((2, 4), CUT)
+    world.commit("docs: x")
+    before = world.refs()
+    assert world.release("main") is None
+    assert world.refs() == before
+
+
+def test_cut_with_nothing_to_release(world):
+    assert world.release("main") is None
+    assert world.head("release/2.4.x") == world.tag_target("v2.4.1")
+    message = world.origin.git("tag", "--list", "--format=%(contents)", "lts/2.4")
+    assert "reason: quarter" in message.splitlines()
+
+
+def test_change_merged_during_the_run_is_in_the_next_release(world):
+    world.commit("feat: x")
+    world.forge.before_merge = lambda: world.commit("fix: late")
+    world.release("main")
+    assert "late" not in world.notes("2.5.0")
+    world.release("main")
+    assert "late" in world.notes("2.5.1")
+
+
+def test_first_release_with_an_asked_version(world):
+    for repo in (world.origin, world.run):
+        repo.git("update-ref", "-d", "refs/tags/v2.4.1")
+    assert world.release("main", asked="0.1.0") == V("0.1.0")
+    assert "start" in world.notes("0.1.0")
+    assert world.branches() == ["main"]
+
+
+def test_prepare_runs_before_the_commit(world):
+    world.dev.git("config", "core.fileMode", "true")
+    script = world.dev.path / "prepare.sh"
+    script.write_text('#!/bin/sh\necho "$OLD_VERSION to $NEW_VERSION" > chart.txt\n')
+    script.chmod(0o755)
+    world.dev.git("add", "-A")
+    world.commit("feat: x")
+    world.config = replace(world.config, prepare="prepare.sh")
+    world.release("main")
+    assert world.file("v2.5.0", "chart.txt") == "2.4.1 to 2.5.0"
+
+
+def test_hook_of_the_project_does_not_run(world):
+    hook = world.run.path / ".git" / "hooks" / "pre-commit"
+    hook.parent.mkdir(exist_ok=True)
+    hook.write_text("#!/bin/sh\nexit 1\n")
+    hook.chmod(0o755)
+    world.commit("feat: x")
+    assert world.release("main") == V("2.5.0")
+
+
+def test_failed_version_pr_is_replaced(world):
+    world.commit("feat: x")
+    release.propose(job(world))
+    old = world.head("continuous-release/main")
+    world.forge.results["ci.yml", old] = "failure"
+    world.commit("fix: repair")
+    assert world.release("main") == V("2.5.0")
+    assert [number for number, _ in world.forge.closed] == [1]
+    assert "repair" in world.notes("2.5.0")
+
+
+def test_version_pr_that_fails_now_stops_the_run(world):
+    world.commit("feat: x")
+    release.propose(job(world))
+    world.forge.results["ci.yml", world.head("continuous-release/main")] = "failure"
+    with pytest.raises(ReleaseError, match=r"ci\.yml.*#1"):
+        release.land(job(world))
+    assert world.releases() == [V("2.4.1")]
+
+
+def test_asked_version_replaces_an_open_pr(world):
+    world.commit("feat: x")
+    release.propose(job(world))
+    assert world.release("main", asked="2.7.0") == V("2.7.0")
+    assert world.releases() == [V("2.4.1"), V("2.7.0")]
+    assert len(world.forge.closed) == 1
+
+
+def test_refused_version_keeps_an_open_pr(world):
+    world.commit("feat: x")
+    release.propose(job(world))
+    with pytest.raises(ReleaseError, match=r"2\.4\.0"):
+        world.release("main", asked="2.4.0")
+    assert world.forge.closed == []
+    assert world.release("main") == V("2.5.0")
+
+
+@pytest.mark.parametrize("result", ["failure", "none", "running"])
+def test_red_branch_head_stops_before_any_write(world, result):
+    head = world.commit("feat: x")
+    world.forge.results["ci.yml", head] = result
+    before = world.refs()
+    with pytest.raises(ReleaseError, match=r"ci\.yml.*main"):
+        release.propose(job(world))
+    assert world.refs() == before
+
+
+def test_squash_merge_is_refused_before_the_tag(world):
+    world.commit("feat: x")
+    world.forge.squash = True
+    with pytest.raises(ReleaseError, match="merge commit"):
+        world.release("main")
+    assert world.releases() == [V("2.4.1")]
+
+
+def test_merge_asks_again_while_a_check_is_missing(world):
+    world.commit("feat: x")
+    world.forge.missing_checks = 3
+    assert world.release("main") == V("2.5.0")
+
+
+def test_merge_does_not_ask_forever(world):
+    world.commit("feat: x")
+    world.forge.missing_checks = 10**9
+    world.waits = replace(world.waits, merge_minutes=0)
+    with pytest.raises(ReleaseError, match=r"#1.*required"):
+        world.release("main")
+
+
+def test_failed_publish_keeps_the_draft(world):
+    world.commit("feat: x")
+    release.propose(job(world))
+    world.forge.results["publish.yml", world.head("continuous-release/main")] = "failure"
+    with pytest.raises(ReleaseError, match=r"publish\.yml.*v2\.5\.0"):
+        world.release("main")
+    assert world.forge.release_state(V("2.5.0")) == "draft"
+    world.forge.results.clear()
+    assert world.release("main") == V("2.5.0")
+    assert world.forge.release_state(V("2.5.0")) == "published"
+
+
+def test_project_with_no_publish_workflow(world):
+    world.config = replace(world.config, publish_workflow=None)
+    world.commit("feat: x")
+    assert world.release("main") == V("2.5.0")
+    assert "publish.yml" not in {workflow for workflow, _ in world.forge.asked}
+
+
+def test_lts_release_does_not_take_latest(world):
+    world.commit("feat: x")
+    world.release("main")
+    world.commit("fix: old", "release/2.4.x")
+    assert world.release("release/2.4.x") == V("2.4.2")
+    assert world.forge.latest == V("2.5.0")
+    assert world.file("v2.4.2", "VERSION") == "2.4.2"
+
+
+def test_refused_plan_is_an_error_and_writes_nothing(world):
+    world.release("main")
+    world.commit("feat: too much", "release/2.4.x")
+    before = world.refs()
+    with pytest.raises(ReleaseError, match="patch only"):
+        world.release("release/2.4.x")
+    assert world.refs() == before
+
+
+def test_ended_branch_releases_and_is_then_deleted(world):
+    world.mark((2, 4), date(2025, 1, 7))
+    world.commit("fix: last", "release/2.4.x")
+    assert world.release("release/2.4.x") == V("2.4.2")
+    assert world.branches() == ["main"]
+    assert world.releases() == [V("2.4.1"), V("2.4.2")]
+
+
+def test_ended_branch_with_a_failed_release_stays(world):
+    world.mark((2, 4), date(2025, 1, 7))
+    head = world.commit("fix: last", "release/2.4.x")
+    world.forge.results["ci.yml", head] = "failure"
+    with pytest.raises(ReleaseError):
+        world.release("release/2.4.x")
+    assert "release/2.4.x" in world.branches()
+
+
+def test_ended_branch_with_a_change_after_its_last_release_stays(world):
+    world.mark((2, 4), date(2025, 1, 7))
+    world.commit("fix: last", "release/2.4.x")
+    world.forge.before_merge = lambda: world.commit("fix: late", "release/2.4.x")
+    with pytest.raises(ReleaseError, match=r"release/2\.4\.x.*2\.4\.3"):
+        world.release("release/2.4.x")
+    assert "release/2.4.x" in world.branches()
+    assert world.forge.release_state(V("2.4.2")) == "published"
+
+
+def test_tag_on_another_commit_is_an_error(world):
+    world.commit("feat: x")
+    release.propose(job(world))
+    world.origin.git("update-ref", "refs/tags/v2.5.0", world.head("release/2.4.x"))
+    with pytest.raises(ReleaseError, match=r"v2\.5\.0"):
+        release.land(job(world))
+
+
+def test_branch_that_moved_after_the_fetch_is_not_overwritten(world):
+    world.commit("feat: x")
+    state = job(world)
+    world.commit("fix: other", "continuous-release/main")
+    before = world.head("continuous-release/main")
+    with pytest.raises(CommandError, match="git push"):
+        release.propose(state)
+    assert world.head("continuous-release/main") == before
+
+
+def test_no_phase_waits_for_ci_or_for_the_publish_run(world, monkeypatch):
+    def no_sleep(_):
+        raise AssertionError("a phase must not wait")
+
+    clock = SimpleNamespace(monotonic=time.monotonic, sleep=no_sleep)
+    monkeypatch.setattr(release, "time", clock)
+    head = world.commit("feat: x")
+    world.forge.results["ci.yml", head] = "running"
+    with pytest.raises(ReleaseError, match="running"):
+        release.propose(job(world))
+    world.forge.results.clear()
+    release.propose(job(world))
+    version_commit = world.head("continuous-release/main")
+    world.forge.results["ci.yml", version_commit] = "running"
+    with pytest.raises(ReleaseError, match="running"):
+        release.land(job(world))
+    world.forge.results = {("publish.yml", version_commit): "running"}
+    release.land(job(world))
+    with pytest.raises(ReleaseError, match="running"):
+        release.publish(job(world))
+    world.forge.results.clear()
+    assert release.publish(job(world)) == V("2.5.0")
+
+
+def test_publish_before_the_merge_is_an_error(world):
+    world.commit("feat: x")
+    release.propose(job(world))
+    with pytest.raises(ReleaseError, match="#1"):
+        release.publish(job(world))
+
+
+class Answers(dict):
+    """Gives each result once, then the last one."""
+
+    def __init__(self, *results):
+        super().__init__()
+        self.left = list(results)
+
+    def get(self, key, default=None):
+        return self.left.pop(0) if len(self.left) > 1 else self.left[0]
+
+
+def test_wait_for_ci_ends_with_the_run(world):
+    world.commit("feat: x")
+    release.propose(job(world))
+    world.forge.results = Answers("running", "running", "failure")
+    release.wait_for_ci(job(world))
+    assert world.forge.results.left == ["failure"]
+
+
+def test_wait_for_ci_also_waits_for_the_other_checks_of_the_pr(world):
+    world.commit("feat: x")
+    release.propose(job(world))
+    world.forge.active = [True, True, False]
+    release.wait_for_ci(job(world))
+    assert world.forge.active == []
+
+
+def test_wait_for_ci_gives_a_new_run_time_to_appear(world):
+    world.commit("feat: x")
+    release.propose(job(world))
+    world.waits = replace(world.waits, start_minutes=1)
+    world.forge.results = Answers("none", "none", "success")
+    release.wait_for_ci(job(world))
+    assert world.forge.results.left == ["success"]
+
+
+@pytest.mark.parametrize("proposed", [True, False])
+def test_wait_for_ci_has_a_limit(world, proposed):
+    world.commit("feat: x")
+    if proposed:
+        release.propose(job(world))
+    world.forge.results = Answers("running")
+    world.waits = replace(world.waits, ci_minutes=0)
+    with pytest.raises(ReleaseError, match=r"ci\.yml.*0 minutes"):
+        release.wait_for_ci(job(world))
+
+
+def test_wait_for_publish(world):
+    world.commit("feat: x")
+    release.wait_for_publish(job(world))
+    release.propose(job(world))
+    release.land(job(world))
+    world.forge.results = Answers("running", "running", "success")
+    release.wait_for_publish(job(world))
+    assert world.forge.results.left == ["success"]
+    world.forge.results = Answers("running")
+    world.waits = replace(world.waits, publish_minutes=0)
+    with pytest.raises(ReleaseError, match=r"publish\.yml.*v2\.5\.0"):
+        release.wait_for_publish(job(world))

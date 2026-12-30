@@ -60,3 +60,10 @@ class Repo:
 @pytest.fixture
 def repo(tmp_path):
     return Repo(tmp_path / "repo")
+
+
+@pytest.fixture
+def world(tmp_path, monkeypatch):
+    from world import World
+
+    return World(tmp_path, monkeypatch)
