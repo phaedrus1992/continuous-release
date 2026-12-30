@@ -23,7 +23,7 @@ The commit types decide the version:
 | `chore`, `ci`, `docs`, `refactor`, `style`, `test` | none |
 
 A change that `git revert` takes back before the release does not count, and its revert counts as a patch.
-Keep the line `This reverts commit <sha>.` that git writes, because the tool reads it.
+Keep the subject and the line `This reverts commit <sha>.` that git writes, because the tool reads them.
 
 For each branch that has something to release, a run does these steps:
 
@@ -35,8 +35,9 @@ For each branch that has something to release, a run does these steps:
 
 A run that stops in the middle does no harm.
 Once the version pull request is open, the next run continues the same version. Before that, it plans again.
+A run closes that pull request and plans again when it conflicts, when its CI did not pass, or when you ask for another version.
 
-A run creates an LTS branch from the last release of `main` in two cases: in the first run of a calendar quarter, and before a new major.
+A run creates an LTS branch from the last release of `main` in two cases: once in each calendar quarter, as soon as the current minor has no LTS branch, and before a new major.
 The tag `lts/X.Y` records the start of the support time.
 From then on, `main` moves to the next minor, so both branches can never make the same version.
 After the support time, the branch gets one last release if it needs one, and the run deletes it. The tags stay.
@@ -111,6 +112,8 @@ on:
   pull_request:
 ```
 
+Do not let a newer push cancel the CI run of an older push to `main`, because a release waits for that run.
+
 ### 4. Add the weekly workflow
 
 Create `.github/workflows/weekly.yml`. Replace `<sha>` with the full commit SHA of a release of this repo.
@@ -156,7 +159,7 @@ jobs:
 
 ### 5. Check the commit messages
 
-A commit with a message that the tool cannot read is not in the changelog. The plan in the job summary names it.
+A commit with a message that the tool cannot read is not in the changelog. The plan in the job summary names such commits.
 Add this job to the CI workflow, and make it a required check:
 
 ```yaml
@@ -208,6 +211,9 @@ Correct the problem, then start the workflow again, or wait for the next week.
 | The tag `lts/X.Y` does not exist | Create the tag as the alert says. |
 | The branch holds changes after its support time | Start a run. It releases them, then deletes the branch. |
 | The branch holds commits with messages that are not readable | Delete the branch by hand, or add a commit of a releasing type to release them. |
+| CI was cancelled | Start that CI run again, then start a run. |
+| The pull request is gone | Someone closed it during the run. Start a run to start again. |
+| Origin has no such branch | Create the LTS branch again from its last release tag, or delete its `lts/X.Y` tag to end the support. |
 | The app did not push the head commit of the pull request | Look at that commit. Then close the pull request, and delete its branch. |
 | A release has no version pull request of this app | Delete the branch that the alert names, or publish the draft by hand. |
 | A workflow did not end in time | Look at that run. Start a run after it ends. |

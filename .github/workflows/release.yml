@@ -153,7 +153,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          "$GITHUB_WORKSPACE/tool/.venv/bin/cr" wait --branch "$BRANCH" --for head
+          "$GITHUB_WORKSPACE/tool/.venv/bin/cr" wait --branch "$BRANCH" \
+            ${VERSION:+--version "$VERSION"} --for head
 
       - name: Make the token to propose
         id: propose-token
@@ -180,7 +181,7 @@ jobs:
           GIT_COMMITTER_EMAIL: ${{ steps.propose-token.outputs.app-slug }}[bot]@users.noreply.github.com
         run: |
           "$GITHUB_WORKSPACE/tool/.venv/bin/cr" release --branch "$BRANCH" \
-            ${VERSION:+--version "$VERSION"} --commit "$COMMIT" --phase propose
+            ${VERSION:+--version "$VERSION"} ${COMMIT:+--commit "$COMMIT"} --phase propose
 
       - name: Wait for CI on the version PR
         id: ci
@@ -207,10 +208,11 @@ jobs:
         working-directory: project
         env:
           GH_TOKEN: ${{ steps.land-token.outputs.token }}
+          PROPOSED: ${{ steps.propose.outputs.proposed }}
           CR_APP_SLUG: ${{ steps.land-token.outputs.app-slug }}
         run: |
           "$GITHUB_WORKSPACE/tool/.venv/bin/cr" release --branch "$BRANCH" \
-            ${VERSION:+--version "$VERSION"} --phase land
+            ${VERSION:+--version "$VERSION"} ${PROPOSED:+--proposed "$PROPOSED"} --phase land
 
       - name: Wait for the publish workflow
         id: published
@@ -237,10 +239,11 @@ jobs:
         working-directory: project
         env:
           GH_TOKEN: ${{ steps.publish-token.outputs.token }}
+          PROPOSED: ${{ steps.propose.outputs.proposed }}
           CR_APP_SLUG: ${{ steps.publish-token.outputs.app-slug }}
         run: |
           "$GITHUB_WORKSPACE/tool/.venv/bin/cr" release --branch "$BRANCH" \
-            ${VERSION:+--version "$VERSION"} --phase publish
+            ${VERSION:+--version "$VERSION"} ${PROPOSED:+--proposed "$PROPOSED"} --phase publish
 
       # A failed `cr release` or `cr wait` raises the alert itself. This step covers an app token
       # that cannot be made, so it uses the token of the workflow.
@@ -283,19 +286,30 @@ jobs:
           sed -nE -e 's#^(.* / )?Plan$#main#p' \
             -e 's#^(.* / )?Release (main|release/[0-9]+\.[0-9]+\.x)$#\2#p' \
             "$RUNNER_TEMP/failed" | sort -u >"$RUNNER_TEMP/branches"
+          # A name that no pattern knows must still give an alert.
+          if [[ ! -s "$RUNNER_TEMP/branches" ]]; then
+            echo main >"$RUNNER_TEMP/branches"
+          fi
           gh issue list --label release-alert --state open --limit 100 \
             --json number,title,body,comments >"$RUNNER_TEMP/alerts.json"
-          while read -r branch; do
+          raise_alert() {
+            local branch=$1 title text alert
             title="Release of $branch failed"
             text="The release of \`$branch\` did not end. The log of the run has the reason: $run"
             alert=$(jq --arg title "$title" \
-              'first(.[] | select(.title == $title)) // empty' "$RUNNER_TEMP/alerts.json")
+              'first(.[] | select(.title == $title)) // empty' "$RUNNER_TEMP/alerts.json") || return
             if [[ -z "$alert" ]]; then
               gh label create release-alert --force --color B60205 \
-                --description "A release of this project failed"
+                --description "A release of this project failed" || return
               gh issue create --title "$title" --label release-alert --body "$text"
             elif ! jq -e --arg run "$run" \
               '[.body, .comments[].body] | any(contains($run))' <<<"$alert" >/dev/null; then
               gh issue comment "$(jq .number <<<"$alert")" --body "$text"
             fi
+          }
+          status=0
+          while read -r branch; do
+            # One failed call must not stop the alert of the next branch.
+            raise_alert "$branch" || status=1
           done <"$RUNNER_TEMP/branches"
+          exit "$status"

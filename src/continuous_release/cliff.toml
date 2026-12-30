@@ -13,9 +13,11 @@ filter_unconventional = true
 # The parsers keep each breaking commit. A protected commit would ignore --skip-commit.
 protect_breaking_commits = false
 tag_pattern = "^v[0-9]+[.][0-9]+[.][0-9]+$"
-# `git revert` writes its own subject. The change list and the version need the `revert` type.
+# `git revert` writes its own subjects. The change list and the version need a type, and the revert
+# of a revert brings the first change back.
 commit_preprocessors = [
   { pattern = '^Revert "(.*)"', replace = "revert: ${1}" },
+  { pattern = '^Reapply "(.*)"', replace = "${1}" },
 ]
 commit_parsers = [
   { message = "^feat", group = "<!-- 0 -->Added" },

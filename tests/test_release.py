@@ -16,7 +16,9 @@ CUT = date(2026, 4, 7)
 
 
 def job(world, branch="main", commit=None):
-    world.run.git("fetch", "-q", "--tags", "origin", "+refs/heads/*:refs/remotes/origin/*")
+    world.run.git(
+        "fetch", "-q", "--prune", "--tags", "origin", "+refs/heads/*:refs/remotes/origin/*"
+    )
     plan = plan_branch(world.run.path, world.config, Request(branch, commit=commit), world.today)
     return release.Job(world.run.path, world.forge, world.config, plan, world.waits)
 
@@ -469,10 +471,9 @@ def test_ended_branch_with_an_unreadable_commit_stays(world):
 
 
 def test_unreadable_commit_gives_a_notice(world):
-    commit = world.commit("Fix crash on start")
-    world.commit("Merge the two parsers")
-    notice = job(world).plan.notice
-    assert notice is not None and commit[:7] in notice and "2 commits" in notice
+    commits = [world.commit("Fix crash on start"), world.commit("Merge the two parsers")]
+    notice = job(world).plan.notice or ""
+    assert [commit[:7] in notice for commit in commits] == [True, True]
 
 
 def test_damaged_mark_stops_its_own_branch_only(world):
@@ -484,7 +485,7 @@ def test_damaged_mark_stops_its_own_branch_only(world):
         job(world)
 
 
-def test_changelog_that_lost_its_section_is_an_error(world):
+def test_changelog_that_lost_its_section_stops_before_the_push(world):
     script = world.dev.path / "prepare.sh"
     script.write_text("#!/bin/sh\necho empty > CHANGELOG.md\n")
     script.chmod(0o755)
@@ -493,6 +494,7 @@ def test_changelog_that_lost_its_section_is_an_error(world):
     world.config = replace(world.config, prepare="prepare.sh")
     with pytest.raises(ReleaseError, match=r"CHANGELOG\.md.*prepare"):
         world.release("main")
+    assert "continuous-release/main" not in world.branches()
 
 
 class Unstable(Answers):
@@ -532,3 +534,94 @@ def test_merge_conflict_is_not_tried_again(world, monkeypatch):
     with pytest.raises(CommandError, match="cleanly"):
         world.release("main")
     assert len(calls) == 1
+
+
+def test_each_ci_question_names_the_branch_of_the_run(world):
+    """The same commit can have a run on another branch, and that run says nothing here."""
+    world.commit("feat: x")
+    world.release("main")
+    assert set(world.forge.refs) == {"main", "continuous-release/main", "v2.5.0"}
+
+
+@pytest.mark.parametrize("result", ["failure", "cancelled", "none"])
+def test_version_pr_that_a_person_merged_before_its_ci_is_not_tagged(world, result):
+    world.commit("feat: x")
+    release.propose(job(world))
+    pr = world.forge.version_pr("main")
+    world.forge.results["ci.yml", pr.head] = result
+    world.forge.merge_pr(pr)
+    with pytest.raises(ReleaseError, match=r"ci\.yml.*#1"):
+        release.land(job(world))
+    assert world.releases() == [V("2.4.1")]
+    assert world.forge.releases == {}
+    world.forge.results.clear()
+    assert world.release("main") == V("2.5.0")
+
+
+@pytest.mark.parametrize("phase", [release.land, release.publish])
+def test_version_pr_that_someone_closed_and_deleted_is_an_error(world, phase):
+    world.commit("feat: x")
+    proposed = release.propose(job(world))
+    world.forge.close_pr(world.forge.version_pr("main"), "by hand")
+    with pytest.raises(ReleaseError, match=r"2\.5\.0.*closed"):
+        phase(replace(job(world), proposed=proposed))
+
+
+def test_release_that_a_person_published_by_hand_is_no_error(world):
+    world.commit("feat: x")
+    proposed = release.propose(job(world))
+    release.land(job(world))
+    world.forge.publish_release(V("2.5.0"), latest=True)
+    assert release.publish(replace(job(world), proposed=proposed)) is None
+
+
+def test_conflict_that_github_computes_first_is_found(world):
+    world.commit("feat: x")
+    release.propose(job(world))
+    world.forge.conflicts.add(1)
+    world.forge.unknown_conflicts = 2
+    world.commit("fix: more")
+    release.propose(job(world))
+    assert [number for number, _ in world.forge.closed] == [1]
+
+
+def test_cancelled_version_pr_is_replaced(world):
+    world.commit("feat: x")
+    release.propose(job(world))
+    world.forge.results["ci.yml", world.head("continuous-release/main")] = "cancelled"
+    world.commit("fix: more")
+    release.propose(job(world))
+    assert [number for number, _ in world.forge.closed] == [1]
+
+
+@pytest.mark.parametrize(
+    ("result", "moved", "want"),
+    [("cancelled", True, True), ("cancelled", False, False), ("failure", True, False)],
+)
+def test_is_replaced(world, result, moved, want):
+    world.forge.results["ci.yml", world.commit("feat: x")] = result
+    state = job(world)
+    if moved:
+        world.commit("fix: more")
+    assert release.is_replaced(state) is want
+
+
+def test_cancelled_head_names_the_fix(world):
+    world.forge.results["ci.yml", world.commit("feat: x")] = "cancelled"
+    with pytest.raises(ReleaseError, match="cancelled.*Start that run again"):
+        release.propose(job(world))
+
+
+def test_merged_changelog_without_the_section_does_not_stop_the_release(world):
+    world.commit("feat: x")
+    release.propose(job(world))
+    pr = world.forge.version_pr("main")
+    notes = release._notes(world.run.path, replace(pr, version=V("9.9.9")))
+    assert "CHANGELOG.md" in notes
+
+
+def test_deleted_lts_branch_does_not_free_its_quarter(world):
+    world.commit("feat: x")
+    world.release("main")
+    world.origin.git("update-ref", "-d", "refs/heads/release/2.4.x")
+    assert job(world).plan.cut is None

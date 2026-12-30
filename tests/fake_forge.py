@@ -41,10 +41,14 @@ class FakeForge:
     conflicts: set[int] = field(default_factory=set)
     active: list[bool] = field(default_factory=list)
     asked: list[tuple[str, str]] = field(default_factory=list)
+    refs: list[str] = field(default_factory=list)
+    unknown_conflicts: int = 0
 
-    def run_result(self, workflow: str, sha: str, ref: str | None = None) -> RunResult:
+    def run_result(self, workflow: str, sha: str, ref: str) -> RunResult:
         self.asked.append((workflow, sha))
-        if ref is not None and self.git("rev-parse", "--verify", "-q", ref, check=False) != sha:
+        self.refs.append(ref)
+        is_tag = ref.startswith("v")
+        if is_tag and self.git("rev-parse", "--verify", "-q", ref, check=False) != sha:
             return "none"
         return self.results.get((workflow, sha), "success")
 
@@ -72,7 +76,10 @@ class FakeForge:
         self.closed.append((pr.number, reason))
         self.git("update-ref", "-d", f"refs/heads/{version_branch(base)}")
 
-    def has_conflict(self, pr: VersionPr) -> bool:
+    def has_conflict(self, pr: VersionPr) -> bool | None:
+        if self.unknown_conflicts:
+            self.unknown_conflicts -= 1
+            return None
         return pr.number in self.conflicts
 
     def merge_pr(self, pr: VersionPr) -> bool:

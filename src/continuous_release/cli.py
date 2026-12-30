@@ -4,6 +4,7 @@ import argparse
 import os
 import re
 import sys
+import time
 from collections.abc import Sequence
 from dataclasses import replace
 from datetime import UTC, date, datetime
@@ -23,6 +24,7 @@ from continuous_release.survey import (
     MAIN,
     Request,
     has_unfinished_release,
+    is_over,
     plan_branch,
     release_branches,
     unreadable_commits,
@@ -35,8 +37,14 @@ ALL = "all"
 # The branches share the hourly request limit of the workflow token, so a poll is slow.
 WAITS = Waits(poll_seconds=60, ci_minutes=90, publish_minutes=120)
 ERRORS = (
-    *(CliffError, CommandError, ConfigError, ForgeError, ReleaseError, VersionFileError),
-    *(ValueError, OSError),
+    CliffError,
+    CommandError,
+    ConfigError,
+    ForgeError,
+    ReleaseError,
+    VersionFileError,
+    ValueError,
+    OSError,
 )
 PHASES = {"propose": release.propose, "land": release.land, "publish": release.publish}
 WAIT_FOR = {
@@ -100,10 +108,14 @@ def _parser() -> argparse.ArgumentParser:
     make.add_argument("--version", type=_version, help=f"the version to release from {MAIN}")
     make.add_argument("--phase", choices=PHASES, help="default: all phases, with the waits")
     make.add_argument("--commit", type=_sha, help="release from this commit, not from the head")
+    make.add_argument(
+        "--proposed", type=_version, help="the version that the phase `propose` gave as its output"
+    )
     make.set_defaults(command=_release)
 
     wait = commands.add_parser("wait", help="wait for a workflow run between two phases")
     wait.add_argument("--branch", type=_branch, required=True)
+    wait.add_argument("--version", type=_version, help=f"the version to release from {MAIN}")
     wait.add_argument(
         "--for",
         dest="target",
@@ -162,7 +174,7 @@ def _plan(args: argparse.Namespace) -> int:
     forge = GhForge(args.repo)
     remote.fetch(repo)
     config = load_config(repo)
-    branches = release_branches(repo)
+    branches = release_branches(repo, config, _today())
     if args.branch not in {ALL, *branches}:
         raise ValueError(f"Cannot plan {args.branch}: origin has no such branch. Correct the name")
     plans = []
@@ -226,27 +238,39 @@ def _fail(branch: str, forge: Forge, error: Exception) -> int:
 
 def _run_phases(args: argparse.Namespace, forge: Forge) -> Version | None:
     job = _job(Request(args.branch, args.version, args.commit), forge)
-    if args.phase is not None:
-        return PHASES[args.phase](job)
-    return release.release_branch(job.repo, forge, job.config, job.plan, job.waits)
+    if job is None:
+        return None
+    if args.phase is None:
+        return release.release_branch(job)
+    version = PHASES[args.phase](replace(job, proposed=args.proposed))
+    if args.phase == "propose" and version is not None:
+        _set_output("proposed", str(version))
+    return version
 
 
 def _wait(args: argparse.Namespace) -> int:
     forge = GhForge(args.repo)
+    end = time.monotonic() + WAITS.ci_minutes * 60
     try:
-        job = _job(Request(args.branch), forge)
-        # A person can merge during the wait, so the next phase releases the commit of this one.
-        _set_output("commit", job.plan.head or "")
-        WAIT_FOR[args.target](job)
+        while (job := _job(Request(args.branch, args.version), forge)) is not None:
+            WAIT_FOR[args.target](job)
+            is_last = args.target != "head" or time.monotonic() >= end
+            if is_last or not release.is_replaced(job):
+                # A person can merge after the wait, so the next phase releases this commit.
+                _set_output("commit", job.plan.head or "")
+                break
     except ERRORS as error:
         return _fail(args.branch, forge, error)
     return 0
 
 
-def _job(request: Request, forge: Forge) -> Job:
+def _job(request: Request, forge: Forge) -> Job | None:
+    """The job of a branch, or `None` when an earlier run ended the support of that branch."""
     repo = Path.cwd()
     remote.fetch(repo)
     config = load_config(repo)
+    if is_over(repo, config, request.branch, _today()):
+        return None
     return Job(repo, forge, config, plan_branch(repo, config, request, _today()), WAITS)
 
 

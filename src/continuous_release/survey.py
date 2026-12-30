@@ -11,6 +11,7 @@ from continuous_release.forge import Forge, subject_version, version_branch
 from continuous_release.history import (
     LtsMark,
     all_releases,
+    branch_line,
     last_release,
     lts_branches,
     lts_marks,
@@ -23,9 +24,35 @@ from continuous_release.versions import Version
 MAIN = "main"
 
 
-def release_branches(repo: Path) -> list[str]:
-    """Every branch that can release: `main`, then the LTS branches."""
-    return [MAIN, *lts_branches(repo)]
+def release_branches(repo: Path, config: Config, today: date) -> list[str]:
+    """Every branch that can release: `main`, then the LTS branches.
+
+    The list also holds an LTS branch that origin lost before its support end. Its plan is an error,
+    so a branch that a person deleted by accident does not stop with no signal.
+    """
+    found = lts_branches(repo)
+    try:
+        marks = lts_marks(repo)
+    except ValueError:
+        # The plan of the branch of that mark gives this error.
+        return [MAIN, *found]
+    main_line = _main_line(repo)
+    lost = [
+        _name(mark)
+        for mark in marks
+        if mark.line != main_line
+        and _name(mark) not in found
+        and today < support_end(mark.cut, config.lts_months)
+    ]
+    return [MAIN, *found, *lost]
+
+
+def is_over(repo: Path, config: Config, branch: str, today: date) -> bool:
+    """True when an earlier run deleted this LTS branch after its support end."""
+    if branch == MAIN or branch_commit(repo, branch) is not None:
+        return False
+    marks = _marks_of(repo, branch)
+    return bool(marks) and today >= support_end(marks[0].cut, config.lts_months)
 
 
 @dataclass(frozen=True)
@@ -47,19 +74,18 @@ def plan_branch(repo: Path, config: Config, request: Request, today: date) -> Br
     last = last_release(repo, head)
     state = BranchState(branch, last, next_version(repo, head))
     if branch == MAIN:
-        marks = [
-            mark
-            for mark in lts_marks(repo)
-            if not _is_unfinished(repo, mark, today, config.lts_months)
-        ]
+        marks = [mark for mark in lts_marks(repo) if not _is_unfinished(repo, mark, today, config)]
         plan = plan_main(state, marks, today, request.asked)
     else:
-        marks = lts_marks(repo, branch.removeprefix("release/").removesuffix(".x"))
-        plan = plan_lts(state, marks[0] if marks else None, today, config.lts_months)
+        marks = {_name(mark): mark for mark in _marks_of(repo, branch)}
+        plan = plan_lts(state, marks.get(branch), today, config.lts_months)
     unread = [] if last is None else unreadable_commits(repo, f"{last.tag}..{head}")
     if unread:
         shown = ", ".join(commit for commit, _ in unread[:10])
-        notice = f"{len(unread)} commits have a message that no change list can hold: {shown}"
+        notice = (
+            "The change list can miss these commits, because the subject of each one is not "
+            f"`type(scope): subject` with a known type: {shown}"
+        )
         plan = replace(plan, notice=notice)
     return replace(plan, head=head)
 
@@ -99,7 +125,9 @@ def _commit(repo: Path, request: Request) -> str:
     head = branch_commit(repo, request.branch)
     if head is None:
         raise ValueError(
-            f"Cannot plan {request.branch}: origin has no such branch. Correct the name"
+            f"Cannot plan {request.branch}: origin has no such branch. Correct the name. When it "
+            "is an LTS branch that someone deleted, create it again from its last release tag, or "
+            "delete its lts/X.Y tag to end the support"
         )
     if request.commit is None:
         return head
@@ -115,7 +143,25 @@ def _subjects(repo: Path, *span: str) -> list[str]:
     return git(repo, "log", "--format=%s", *span).splitlines()
 
 
-def _is_unfinished(repo: Path, mark: LtsMark, today: date, months: int) -> bool:
-    # A run that stopped between the mark and the branch leaves a mark with no branch.
-    name = f"release/{mark.line[0]}.{mark.line[1]}.x"
-    return branch_commit(repo, name) is None and today < support_end(mark.cut, months)
+def _is_unfinished(repo: Path, mark: LtsMark, today: date, config: Config) -> bool:
+    # A run that stopped between the mark and the branch leaves a mark with no branch. main cannot
+    # leave that line before a run creates the branch.
+    return (
+        mark.line == _main_line(repo)
+        and branch_commit(repo, _name(mark)) is None
+        and today < support_end(mark.cut, config.lts_months)
+    )
+
+
+def _main_line(repo: Path) -> tuple[int, int] | None:
+    last = last_release(repo, tracking_ref(MAIN))
+    return None if last is None else last.line
+
+
+def _marks_of(repo: Path, branch: str) -> list[LtsMark]:
+    line = branch_line(branch)
+    return [] if line is None else lts_marks(repo, f"{line[0]}.{line[1]}")
+
+
+def _name(mark: LtsMark) -> str:
+    return f"release/{mark.line[0]}.{mark.line[1]}.x"

@@ -52,13 +52,26 @@ def _span(repo: Path, ref: str, last: Version | None) -> list[str]:
 
 
 def _reverted(repo: Path, span: str) -> set[str]:
-    """The commits of `span` that a later commit of `span` takes back."""
+    """The commits of `span` that count for nothing, because a later commit of `span` says so."""
     # An LTS branch with a feature can release again after a revert, so the feature must not count.
     log = git(repo, "log", "--topo-order", "--format=%H%x00%B%x00", span).split("\0")
+    messages = {
+        commit.strip(): message for commit, message in zip(log[::2], log[1::2], strict=False)
+    }
+    targets = {
+        commit: _REVERTS.findall(message)
+        for commit, message in messages.items()
+        if message.lower().startswith(("revert", "reapply"))
+    }
     gone: set[str] = set()
-    for commit, message in zip(log[::2], log[1::2], strict=False):
-        if commit.strip() not in gone and message.lower().startswith("revert"):
-            gone.update(_REVERTS.findall(message))
+    for commit, reverted in targets.items():
+        if commit not in gone:
+            gone.update(reverted)
+    for commit, reverted in targets.items():
+        firsts = [first for revert in reverted for first in targets.get(revert, [])]
+        # The change that comes back is in the span too, and it must not be in the list twice.
+        if messages[commit].startswith("Reapply") and messages.keys() & firsts:
+            gone.add(commit)
     return gone
 
 

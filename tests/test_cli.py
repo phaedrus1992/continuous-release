@@ -332,3 +332,60 @@ def test_long_error_keeps_its_block_and_the_link(project, monkeypatch):
     text = project.forge.alerts["main"][0]
     assert len(text) < 60_000
     assert "x\n```\n" in text and "/actions/runs/42" in text
+
+
+def test_wait_takes_the_new_head_when_a_push_cancelled_ci(project, monkeypatch, tmp_path):
+    old = project.commit("feat: x")
+    real = cli.release.wait_for_head
+    heads = []
+
+    def wait(job):
+        real(job)
+        if not heads:
+            project.forge.results["ci.yml", old] = "cancelled"
+            heads.append(project.commit("fix: more"))
+
+    monkeypatch.setitem(cli.WAIT_FOR, "head", wait)
+    assert cli.main(["wait", "--branch", "main", "--for", "head"]) == 0
+    assert output(tmp_path) == f"commit={heads[0]}\n"
+
+
+def test_wait_for_the_head_of_an_asked_version(project, monkeypatch):
+    monkeypatch.setattr(cli, "WAITS", replace(project.waits, ci_minutes=0))
+    project.forge.results["ci.yml", project.commit("docs: x")] = "running"
+    args = ["wait", "--branch", "main", "--for", "head"]
+    assert cli.main(args) == 0
+    assert cli.main([*args, "--version", "3.0.0"]) == 1
+
+
+def test_propose_gives_its_version_to_the_next_phases(project, tmp_path):
+    project.commit("feat: x")
+    assert cli.main(["release", "--branch", "main", "--phase", "propose"]) == 0
+    assert output(tmp_path) == "proposed=2.5.0\n"
+    project.forge.close_pr(project.forge.version_pr("main"), "by hand")
+    args = ["release", "--branch", "main", "--proposed", "2.5.0", "--phase", "publish"]
+    assert cli.main(args) == 1
+    assert "2.5.0" in project.forge.alerts["main"][0]
+
+
+def test_lost_lts_branch_raises_its_alert(project, capsys):
+    project.commit("feat: x")
+    project.release("main")
+    project.origin.git("update-ref", "-d", "refs/heads/release/2.4.x")
+    found = {item["branch"]: item for item in plans(capsys)}
+    assert found["release/2.4.x"]["work"] is True
+    assert "lts/X.Y" in found["release/2.4.x"]["refused"]
+    assert found["main"]["refused"] is None
+    assert cli.main(["wait", "--branch", "release/2.4.x", "--for", "head"]) == 1
+    assert "release/2.4.x" in project.forge.alerts
+
+
+def test_branch_that_an_earlier_run_ended_is_no_failure(project, capsys):
+    project.mark((2, 4), date(2025, 1, 7))
+    project.release("release/2.4.x")
+    project.forge.raise_alert("release/2.4.x", "old")
+    assert [item["branch"] for item in plans(capsys)] == ["main"]
+    assert cli.main(["wait", "--branch", "release/2.4.x", "--for", "head"]) == 0
+    for phase in ("propose", "land", "publish"):
+        assert cli.main(["release", "--branch", "release/2.4.x", "--phase", phase]) == 0
+    assert project.forge.alerts == {}

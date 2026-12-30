@@ -60,6 +60,7 @@ def run_prepare(root: Path, script: str, env: dict[str, str]) -> None:
             f"The prepare script {script} failed with status {done.returncode}. "
             f"Correct it. Its output:\n{done.stdout.strip()}"
         )
+    print(done.stdout, end="")
 
 
 def _changed(root: Path, name: str, new: Version) -> str:
@@ -140,7 +141,13 @@ def _replace(text: str, wanted: Callable[[tuple[str, str], int], bool], new: Ver
     """
     lines = text.splitlines(keepends=True)
     active, package = False, -1
+    quotes = None
     for at, line in enumerate(lines):
+        if quotes is not None:
+            quotes = None if quotes in line else quotes
+            continue
+        # A string of more than one line can hold text that looks like a table or a key.
+        quotes = next((mark for mark in ('"""', "'''") if line.count(mark) % 2), None)
         header = _HEADER.fullmatch(line.rstrip())
         if header is not None:
             head = (header.group(1), header.group(2))

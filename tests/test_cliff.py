@@ -156,8 +156,15 @@ def test_sha256_repo_names_the_format_and_the_fix(tmp_path):
         change_list(repo.path, "main", Version(2, 4, 2))
 
 
+def revert_subject(subject):
+    """The subject that `git revert` writes. A real revert in the tests checks this copy."""
+    if subject.startswith('Revert "') and not subject.startswith('Revert "Revert "'):
+        return f"Reapply {subject.removeprefix('Revert ')}"
+    return f'Revert "{subject}"'
+
+
 def revert(repo, commit, subject):
-    return repo.commit(f'Revert "{subject}"', body=f"This reverts commit {commit}.")
+    return repo.commit(revert_subject(subject), body=f"This reverts commit {commit}.")
 
 
 @pytest.mark.parametrize("subject", ["feat: x", "feat!: x", "chore(api)!: x"])
@@ -179,7 +186,7 @@ def test_change_counts_when_its_reverts_are_an_even_number(repo, reverts):
     commit = repo.commit(subject)
     for _ in range(reverts):
         commit = revert(repo, commit, subject)
-        subject = f'Revert "{subject}"'
+        subject = revert_subject(subject)
     want = Version(2, 5, 0) if reverts % 2 == 0 else Version(2, 4, 2)
     assert next_version(repo.path, "main") == want
 
@@ -197,3 +204,37 @@ def test_only_a_revert_commit_takes_a_change_back(repo):
     feature = repo.commit("feat: x")
     repo.commit("docs: explain a revert", body=f"This reverts commit {feature}.")
     assert next_version(repo.path, "main") == Version(2, 5, 0)
+
+
+def test_real_reverts_of_git(repo):
+    (repo.path / "a").write_text("1")
+    repo.git("add", "a")
+    repo.commit("feat: start")
+    repo.tag("v2.4.1")
+    (repo.path / "a").write_text("2")
+    repo.git("add", "a")
+    repo.commit("feat: x")
+    subject = "feat: x"
+    for _ in range(3):
+        repo.git("revert", "--no-edit", "HEAD")
+        subject = revert_subject(subject)
+        assert repo.git("log", "-1", "--format=%s") == subject
+
+
+def test_change_that_comes_back_is_listed_once(repo):
+    repo.commit("feat: start")
+    repo.tag("v2.4.1")
+    first = revert(repo, repo.commit("feat: x"), "feat: x")
+    revert(repo, first, 'Revert "feat: x"')
+    lines = change_list(repo.path, "main", Version(2, 5, 0)).splitlines()
+    assert [line[:4] for line in lines if line] == ["### ", "- x "]
+
+
+def test_change_of_an_older_release_that_comes_back_is_released(repo):
+    old = repo.commit("feat: x")
+    revert(repo, old, "feat: x")
+    first = repo.git("rev-parse", "HEAD")
+    repo.tag("v2.4.1")
+    revert(repo, first, 'Revert "feat: x"')
+    assert next_version(repo.path, "main") == Version(2, 5, 0)
+    assert "- x (" in change_list(repo.path, "main", Version(2, 5, 0))

@@ -3,13 +3,23 @@
 import re
 
 TYPES = (
-    *("feat", "fix", "perf", "revert", "build"),
-    *("chore", "ci", "docs", "refactor", "style", "test"),
+    "feat",
+    "fix",
+    "perf",
+    "revert",
+    "build",
+    "chore",
+    "ci",
+    "docs",
+    "refactor",
+    "style",
+    "test",
 )
 _SHAPE = re.compile(r"([a-z]+)(?:\([^()]+\))?!?: \S.*")
 # git writes these subjects itself.
 _MERGE = "Merge "
 _REVERT = 'Revert "'
+_REAPPLY = re.compile(r'Reapply "(.*)"')
 
 
 def check_message(text: str, is_merge: bool = True) -> str | None:
@@ -18,7 +28,9 @@ def check_message(text: str, is_merge: bool = True) -> str | None:
     With `is_merge` false, the commit has one parent, so a merge subject is a problem.
     """
     subject, _, rest = text.partition("\n")
-    shape = _SHAPE.fullmatch(subject)
+    again = _REAPPLY.fullmatch(subject)
+    # The change list shows the subject in the quotes.
+    shape = _SHAPE.fullmatch(again.group(1) if again else subject)
     is_known = shape is not None and shape.group(1) in TYPES
     is_from_git = subject.startswith(_REVERT) or (is_merge and subject.startswith(_MERGE))
     if not is_known and not is_from_git:

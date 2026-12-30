@@ -13,6 +13,7 @@ from continuous_release.plan import (
     support_end,
     to_json,
 )
+from continuous_release.report import plan_markdown
 from continuous_release.versions import Version
 
 V = Version.parse
@@ -183,3 +184,9 @@ def test_json_holds_each_field():
 def test_json_that_breaks_the_schema_is_not_returned():
     with pytest.raises(ValueError, match=r"plan\.schema\.json.*branch"):
         to_json([BranchPlan("", None, None)])
+
+
+def test_table_cell_has_no_line_break():
+    plan = BranchPlan("main", None, None, refused="git failed:\nfatal: a | b\n")
+    row = plan_markdown([plan], {}).splitlines()[-1]
+    assert row == "| `main` | none | none | Refused: git failed: fatal: a \\| b |"

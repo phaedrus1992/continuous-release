@@ -7,6 +7,7 @@ from hypothesis import strategies as st
 
 from continuous_release.commands import CommandError
 from continuous_release.forge import (
+    _CUT_NOTE,
     BODY_LIMIT,
     ForgeError,
     GhForge,
@@ -75,7 +76,10 @@ def push(login="my-app[bot]", after=SHA):
 
 def record_pulls(gh, *pulls, subject="chore(release): 2.5.0", pushes=None):
     gh.on("api", "repos/Owner/repo/activity", out=[push()] if pushes is None else pushes)
-    gh.on("api", f"repos/Owner/repo/commits/{SHA}", out={"commit": {"message": subject}})
+    commit = {"sha": SHA, "commit": {"message": subject}}
+    gh.on("api", f"repos/Owner/repo/commits/{SHA}", out=commit)
+    for item in pulls:
+        gh.on("api", f"repos/Owner/repo/pulls/{item['number']}/commits", out=[[commit]])
     gh.on("api", "repos/Owner/repo/pulls", out=list(pulls))
 
 
@@ -129,7 +133,6 @@ def test_pr_with_another_head_commit_names_the_pr(gh, forge, subject):
 
 def run(result, created, *, status="completed", branch="main", event="push"):
     return {
-        "path": ".github/workflows/ci.yml",
         "head_repository": {"full_name": "owner/repo"},
         "status": status,
         "conclusion": result,
@@ -140,7 +143,9 @@ def run(result, created, *, status="completed", branch="main", event="push"):
 
 
 def record_runs(gh, *runs):
-    gh.on("api", "repos/Owner/repo/actions/runs", out={"workflow_runs": list(runs)})
+    pages = [{"workflow_runs": [item]} for item in runs] or [{"workflow_runs": []}]
+    gh.on("api", "repos/Owner/repo/actions/workflows/ci.yml/runs", out=pages)
+    gh.on("api", "repos/Owner/repo/actions/runs", out=pages)
 
 
 @pytest.mark.parametrize(
@@ -155,15 +160,16 @@ def record_runs(gh, *runs):
             [run("success", "2026-01-06T10:00:00Z"), run("failure", "2026-01-06T11:00:00Z")],
             "failure",
         ),
-        ([run("cancelled", "2026-01-06T10:00:00Z")], "failure"),
+        ([run("cancelled", "2026-01-06T10:00:00Z")], "cancelled"),
         ([run("", "2026-01-06T10:00:00Z", status="in_progress")], "running"),
         ([run("", "2026-01-06T10:00:00Z", status="queued")], "running"),
     ],
 )
 def test_newest_run_decides(gh, forge, runs, want):
     record_runs(gh, *runs)
-    assert forge.run_result("ci.yml", SHA) == want
-    assert f"head_sha={SHA}" in gh.argv("repos/Owner/repo/actions/runs")
+    assert forge.run_result("ci.yml", SHA, "main") == want
+    argv = gh.argv("repos/Owner/repo/actions/workflows/ci.yml/runs")
+    assert f"head_sha={SHA}" in argv and "--paginate" in argv
 
 
 @pytest.mark.parametrize(
@@ -177,7 +183,7 @@ def test_newest_run_decides(gh, forge, runs, want):
 )
 def test_each_event_counts(gh, forge, push, pull_request, want):
     record_runs(gh, pull_request, push)
-    assert forge.run_result("ci.yml", SHA) == want
+    assert forge.run_result("ci.yml", SHA, "main") == want
 
 
 def test_run_by_hand_on_the_tag_repairs_a_failed_publish(gh, forge):
@@ -191,13 +197,8 @@ def test_run_by_hand_on_the_tag_repairs_a_failed_publish(gh, forge):
 
 def test_run_of_another_ref_does_not_count(gh, forge):
     record_runs(gh, run("success", "1", branch="continuous-release/main"))
-    assert forge.run_result("ci.yml", SHA, ref="v2.5.0") == "none"
-    assert forge.run_result("ci.yml", SHA) == "success"
-
-
-def test_run_of_another_workflow_does_not_count(gh, forge):
-    record_runs(gh, run("success", "1") | {"path": ".github/workflows/slow-ci.yml"})
-    assert forge.run_result("ci.yml", SHA) == "none"
+    assert forge.run_result("ci.yml", SHA, "v2.5.0") == "none"
+    assert forge.run_result("ci.yml", SHA, "continuous-release/main") == "success"
 
 
 @pytest.mark.parametrize("source", [{"full_name": "stranger/repo"}, None])
@@ -205,14 +206,13 @@ def test_run_of_a_fork_does_not_count(gh, forge, source):
     """A stranger can open a pull request from a fork that holds the same commit."""
     stranger = {"head_repository": source, "event": "pull_request"}
     record_runs(gh, run("failure", "2", status="in_progress") | stranger, run("success", "1"))
-    assert forge.run_result("ci.yml", SHA) == "success"
+    assert forge.run_result("ci.yml", SHA, "main") == "success"
     assert not forge.runs_active(SHA)
 
 
 @pytest.mark.parametrize(("status", "want"), [("in_progress", True), ("completed", False)])
 def test_active_runs_of_any_workflow(gh, forge, status, want):
-    other = {"path": ".github/workflows/slow.yml"}
-    record_runs(gh, run("success", "1"), run("", "2", status=status) | other)
+    record_runs(gh, run("success", "1"), run("", "2", status=status, branch="other"))
     assert forge.runs_active(SHA) is want
 
 
@@ -240,7 +240,7 @@ def test_fit_keeps_short_text_and_bounds_long_text(text):
     long = text + "x" * BODY_LIMIT
     assert _fit(text) == text
     assert _fit(long[:BODY_LIMIT]) == long[:BODY_LIMIT]
-    assert len(_fit(long)) <= BODY_LIMIT + 100
+    assert len(_fit(long)) <= BODY_LIMIT + len(_CUT_NOTE)
 
 
 @given(st.builds(Version, *[st.integers(0, 9_999_999)] * 3), st.text())
@@ -276,7 +276,7 @@ def test_merged_pr_needs_no_push_entry(gh, forge):
     assert forge.version_pr("main") is not None
 
 
-@pytest.mark.parametrize(("mergeable", "want"), [(True, False), (None, False), (False, True)])
+@pytest.mark.parametrize(("mergeable", "want"), [(True, False), (None, None), (False, True)])
 def test_conflict(gh, forge, mergeable, want):
     gh.on("api", "repos/Owner/repo/pulls/7", out={"mergeable": mergeable})
     assert forge.has_conflict(VersionPr(7, SHA, NEW, "open")) is want
@@ -384,9 +384,9 @@ def test_clear_alert_closes_the_open_issue_only(gh, forge):
 
 
 def test_gh_error_names_the_command_and_stderr(gh, forge):
-    gh.on("api", "repos/Owner/repo/actions/runs", error="HTTP 502")
-    with pytest.raises(CommandError, match=r"gh api .*actions/runs.*HTTP 502"):
-        forge.run_result("ci.yml", SHA)
+    gh.on("api", "repos/Owner/repo/actions/workflows/ci.yml/runs", error="HTTP 502")
+    with pytest.raises(CommandError, match=r"gh api .*ci\.yml/runs.*HTTP 502"):
+        forge.run_result("ci.yml", SHA, "main")
 
 
 def test_without_an_app_any_app_counts(gh):
@@ -403,3 +403,28 @@ def test_without_an_app_a_person_does_not_count(gh):
 def test_bad_repo_name(repo):
     with pytest.raises(ForgeError, match="OWNER/NAME"):
         GhForge(repo)
+
+
+def test_failure_and_cancellation_is_a_failure(gh, forge):
+    record_runs(gh, run("failure", "1"), run("cancelled", "2", event="schedule"))
+    assert forge.run_result("ci.yml", SHA, "main") == "failure"
+
+
+@pytest.mark.parametrize(
+    ("last", "want"),
+    [
+        ("Merge branch 'main' into continuous-release/main", VersionPr(7, SHA, NEW, "merged")),
+        ("fix: by hand", VersionPr(7, SHA, NEW, "merged")),
+    ],
+)
+def test_merged_pr_with_a_later_commit_keeps_its_version_commit(gh, forge, last, want):
+    gh.on("api", "repos/Owner/repo/pulls", out=[pull(7, merged="2026-01-06", state="closed")])
+    version = {"sha": SHA, "commit": {"message": "chore(release): 2.5.0"}}
+    other = {"sha": "c" * 40, "commit": {"message": last}}
+    gh.on("api", "repos/Owner/repo/pulls/7/commits", out=[[version], [other]])
+    assert forge.version_pr("main") == want
+
+
+def test_merged_pr_with_no_version_commit_does_not_count(gh, forge):
+    record_pulls(gh, pull(7, merged="2026-01-06", state="closed"), subject="fix: by hand")
+    assert forge.version_pr("main") is None

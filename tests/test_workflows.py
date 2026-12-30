@@ -127,6 +127,9 @@ case "$1 $2" in
   "issue list")
     cat issues.json
     ;;
+  "issue create")
+    [[ "$*" != *"$BROKEN"* ]]
+    ;;
 esac
 """
 
@@ -141,7 +144,7 @@ def alert_job(tmp_path, monkeypatch):
     monkeypatch.setenv("GITHUB_REPOSITORY", "owner/repo")
     monkeypatch.setenv("GITHUB_RUN_ID", "42")
 
-    def run(jobs, issues):
+    def run(jobs, issues, broken="nothing"):
         (tmp_path / "jobs.json").write_text(json.dumps({"jobs": jobs}))
         (tmp_path / "issues.json").write_text(json.dumps(issues))
         env = os.environ | {
@@ -149,10 +152,12 @@ def alert_job(tmp_path, monkeypatch):
             "GITHUB_SERVER_URL": "https://github.com",
             "GITHUB_RUN_ATTEMPT": "1",
             "RUNNER_TEMP": str(tmp_path),
+            "BROKEN": broken,
         }
         script = steps("alert")[0]["run"]
         options = ["--noprofile", "--norc", "-eo", "pipefail", "-c", script]
-        subprocess.run(["bash", *options], cwd=tmp_path, env=env, check=True)
+        done = subprocess.run(["bash", *options], cwd=tmp_path, env=env, check=False)
+        assert (done.returncode != 0) is (broken != "nothing")
         calls = (tmp_path / "calls").read_text().splitlines()
         return [call for call in calls if call.startswith(("issue create", "issue comment"))]
 
@@ -203,3 +208,14 @@ def test_alert_job_does_not_repeat_the_alert_of_cr(alert_job):
     text = alert_markdown("main", "CI failed")
     assert alert_job([failed("Release main")], [issue("main", text)]) == []
     assert alert_job([failed("Release main")], [issue("main", "old", "older", text)]) == []
+
+
+def test_alert_job_goes_on_after_a_failed_call(alert_job):
+    jobs = [failed("Release main"), failed("Release release/2.4.x")]
+    calls = alert_job(jobs, [], broken="Release of main failed")
+    assert "Release of release/2.4.x failed" in calls[1]
+
+
+def test_alert_job_with_an_unknown_job_name_uses_main(alert_job):
+    (call,) = alert_job([failed("Release ${{ matrix.branch }}")], [])
+    assert "Release of main failed" in call

@@ -60,4 +60,6 @@ def _work(plan: BranchPlan) -> str:
         parts.append("Delete the branch, because its support is over")
     if plan.unfinished:
         parts.append("Finish an earlier run")
-    return ". ".join(parts).replace("|", "\\|") or "Nothing to do"
+    # A line break or a pipe would end the cell.
+    text = " ".join(". ".join(parts).split())
+    return text.replace("|", "\\|") or "Nothing to do"

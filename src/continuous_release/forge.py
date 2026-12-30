@@ -10,7 +10,7 @@ from typing import Any, Literal, Protocol
 from continuous_release.commands import CommandError, run
 from continuous_release.versions import Version
 
-RunResult = Literal["none", "running", "success", "failure"]
+RunResult = Literal["none", "running", "success", "failure", "cancelled"]
 ReleaseState = Literal["none", "draft", "published"]
 
 ALERT_LABEL = "release-alert"
@@ -43,10 +43,10 @@ class VersionPr:
 class Forge(Protocol):
     """The GitHub state that a release reads and writes."""
 
-    def run_result(self, workflow: str, sha: str, ref: str | None = None) -> RunResult:
-        """The result of `workflow` on `sha`, and on the branch or tag `ref` when given.
+    def run_result(self, workflow: str, sha: str, ref: str) -> RunResult:
+        """The result of `workflow` on `sha` of the branch or tag `ref`.
 
-        The newest run decides. Without `ref`, that is the newest run of each event.
+        The newest run of each event decides. A run by hand replaces a push run.
         """
         ...
 
@@ -66,8 +66,8 @@ class Forge(Protocol):
         """Close the PR with a comment, and delete its branch."""
         ...
 
-    def has_conflict(self, pr: VersionPr) -> bool:
-        """True when GitHub cannot merge the PR because the base branch changed the same lines."""
+    def has_conflict(self, pr: VersionPr) -> bool | None:
+        """True when the base branch changed the same lines. `None` while GitHub computes it."""
         ...
 
     def merge_pr(self, pr: VersionPr) -> bool:
@@ -136,27 +136,25 @@ class GhForge:
         self._repo = repo
         self._app = app
 
-    def run_result(self, workflow: str, sha: str, ref: str | None = None) -> RunResult:
-        runs = [
-            item
-            for item in self._runs(sha)
-            if item["path"].split("@")[0] == f".github/workflows/{workflow}"
-            and (ref is None or item["head_branch"] == ref)
-        ]
+    def run_result(self, workflow: str, sha: str, ref: str) -> RunResult:
+        runs = self._runs(f"actions/workflows/{workflow}/runs", sha)
         # A push run and a pull request run of one commit can hold different jobs.
         newest = {
-            item["event"] if ref is None else ref: item
+            "push" if item["event"] == "workflow_dispatch" else item["event"]: item
             for item in sorted(runs, key=lambda item: item["created_at"])
-            if item["conclusion"] != "skipped"
+            if item["head_branch"] == ref and item["conclusion"] != "skipped"
         }.values()
         if not newest:
             return "none"
         if any(item["status"] != "completed" for item in newest):
             return "running"
-        return "success" if all(item["conclusion"] == "success" for item in newest) else "failure"
+        results = {item["conclusion"] for item in newest}
+        if results <= {"success", "cancelled"}:
+            return "cancelled" if "cancelled" in results else "success"
+        return "failure"
 
     def runs_active(self, sha: str) -> bool:
-        return any(item["status"] != "completed" for item in self._runs(sha))
+        return any(item["status"] != "completed" for item in self._runs("actions/runs", sha))
 
     def version_pr(self, branch: str) -> VersionPr | None:
         owner = self._repo.split("/")[0]
@@ -174,6 +172,8 @@ class GhForge:
             return None
         chosen = is_open[0] if is_open else merged[-1]
         number, head = chosen["number"], chosen["head"]["sha"]
+        if not is_open:
+            return self._merged(number)
         commit = json.loads(self._gh(["api", f"repos/{self._repo}/commits/{head}"]))
         version = subject_version(commit["commit"]["message"])
         if version is None:
@@ -181,9 +181,8 @@ class GhForge:
                 f"Cannot read the version of the pull request #{number}: its head commit is not "
                 "a version commit. Close the pull request, and delete its branch"
             )
-        if is_open:
-            self._check_pusher(number, version_branch(branch), head)
-        return VersionPr(number, head, version, "open" if is_open else "merged")
+        self._check_pusher(number, version_branch(branch), head)
+        return VersionPr(number, head, version, "open")
 
     def open_pr(self, branch: str, version: Version, body: str) -> VersionPr:
         made = self._post(
@@ -202,10 +201,11 @@ class GhForge:
             ["pr", "close", str(pr.number), "--comment", reason, "--delete-branch"], *self._in_repo
         )
 
-    def has_conflict(self, pr: VersionPr) -> bool:
-        # The value is null while GitHub computes it.
-        text = self._gh(["api", f"repos/{self._repo}/pulls/{pr.number}"])
-        return json.loads(text)["mergeable"] is False
+    def has_conflict(self, pr: VersionPr) -> bool | None:
+        mergeable = json.loads(self._gh(["api", f"repos/{self._repo}/pulls/{pr.number}"]))[
+            "mergeable"
+        ]
+        return None if mergeable is None else not mergeable
 
     def merge_pr(self, pr: VersionPr) -> bool:
         try:
@@ -261,8 +261,16 @@ class GhForge:
                 *self._in_repo,
             )
             title = _alert_title(branch)
-            command = ["issue", "create", "--title", title, "--label", ALERT_LABEL]
-            command += ["--body-file", "-"]
+            command = [
+                "issue",
+                "create",
+                "--title",
+                title,
+                "--label",
+                ALERT_LABEL,
+                "--body-file",
+                "-",
+            ]
         self._gh(command, *self._in_repo, text=text)
 
     def clear_alert(self, branch: str) -> None:
@@ -305,15 +313,24 @@ class GhForge:
                 f"{head}. Look at that commit. Then close the pull request, and delete its branch"
             )
 
-    def _runs(self, sha: str) -> list[dict[str, Any]]:
+    def _merged(self, number: int) -> VersionPr | None:
+        # A person can add a commit to the pull request before the merge.
+        pages = self._pages(f"pulls/{number}/commits")
+        for item in reversed([item for page in pages for item in page]):
+            version = subject_version(item["commit"]["message"])
+            if version is not None:
+                return VersionPr(number, item["sha"], version, "merged")
+        return None
+
+    def _runs(self, what: str, sha: str) -> list[dict[str, Any]]:
         """The workflow runs of `sha` in this repo. A fork can hold a run of the same commit."""
-        found = json.loads(
-            self._gh(
-                ["api", "--method", "GET", f"repos/{self._repo}/actions/runs"],
-                *("-f", f"head_sha={sha}", "-F", "per_page=100"),
-            )
-        )
-        return [item for item in found["workflow_runs"] if self._is_here(item["head_repository"])]
+        pages = self._pages(what, "-f", f"head_sha={sha}")
+        runs = [item for page in pages for item in page["workflow_runs"]]
+        return [item for item in runs if self._is_here(item["head_repository"])]
+
+    def _pages(self, what: str, *fields: str) -> list[Any]:
+        command = ["api", "--method", "GET", "--paginate", "--slurp", f"repos/{self._repo}/{what}"]
+        return json.loads(self._gh(command, *fields, "-F", "per_page=100"))
 
     def _alert(self, branch: str) -> int | None:
         command = ["issue", "list", "--label", ALERT_LABEL, "--state", "open", "--limit", "100"]

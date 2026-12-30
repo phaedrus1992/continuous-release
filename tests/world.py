@@ -8,7 +8,7 @@ from fake_forge import FakeForge
 
 from continuous_release import remote
 from continuous_release.config import Config
-from continuous_release.release import Waits, release_branch
+from continuous_release.release import Job, Waits, release_branch
 from continuous_release.survey import Request, plan_branch
 from continuous_release.versions import Version
 
@@ -88,7 +88,7 @@ class World:
         with self.monkeypatch.context() as patch:
             if stop_after is not None:
                 self._stop_after(patch, stop_after)
-            return release_branch(self.run.path, self.forge, self.config, plan, self.waits)
+            return release_branch(Job(self.run.path, self.forge, self.config, plan, self.waits))
 
     def next_quarter(self):
         self.today += timedelta(days=91)

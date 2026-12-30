@@ -132,7 +132,7 @@ def test_version_file(tmp_path, before, after):
         ("pyproject.toml", '[project]\ndynamic = ["version"]\n'),
         ("pyproject.toml", 'project = { name = "a", version = "2.4.1" }\n'),
         ("pyproject.toml", 'project = "a"\n'),
-        ("pyproject.toml", '[project]\nx = """\nversion = "2.4.1"\n"""\nversion = "2.4.1"\n'),
+        ("pyproject.toml", '[project]\n"version" = "2.4.1"\n'),
         ("pyproject.toml", "[project\n"),
         ("Cargo.toml", "[package]\nversion.workspace = true\n"),
         ("Cargo.lock", CARGO_LOCK),
@@ -164,6 +164,43 @@ def test_any_version_is_read_back(tmp_path_factory, version):
     set_version(root, config("Cargo.toml"), version)
     data = tomllib.loads((root / "Cargo.toml").read_text())
     assert data["workspace"]["package"]["version"] == str(version)
+
+
+LINES = [
+    'x = """\nversion = "0.0.1"\n[project]\n"""',
+    "y = '''\n[tool.a]\nversion = '0.0.1'\n'''",
+    'z = """one line"""',
+    "# version = '0.0.1'",
+    'versions = "0.0.1"',
+    "w = ['a', '[b]']",
+]
+OTHERS = [
+    '[tool.a]\nversion = "2.4.1"',
+    "[[tool.b]]\nversion = '0.0.1'",
+    "[tool.c.package]\nversion = '1'",
+]
+
+
+@given(
+    st.sampled_from([("pyproject.toml", "project"), ("Cargo.toml", "workspace.package")]),
+    st.permutations([*LINES, 'version = "2.4.1" # own']),
+    st.permutations(OTHERS),
+    st.integers(0, 3),
+)
+def test_only_the_version_changes_in_any_layout(tmp_path_factory, kind, lines, others, at):
+    (name, table), root = kind, tmp_path_factory.mktemp("layout")
+    own = "\n".join([f"[{table}]", *lines])
+    text = "\n".join([*others[:at], own, *others[at:]]) + "\n"
+    (root / name).write_text(text)
+    set_version(root, config(name), NEW)
+    want = text.replace('version = "2.4.1" # own', 'version = "2.5.0" # own')
+    assert (root / name).read_text() == want
+
+
+def test_prepare_shows_its_output(tmp_path, capfd):
+    script(tmp_path / "p.sh", "echo on-stderr >&2")
+    run_prepare(tmp_path, "p.sh", {})
+    assert "on-stderr" in capfd.readouterr().out
 
 
 def test_prepare_gets_no_token(tmp_path, monkeypatch):
