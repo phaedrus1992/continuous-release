@@ -174,6 +174,8 @@ def test_json_holds_each_field():
         "ends": False,
         "refused": None,
         "notice": None,
+        "unfinished": False,
+        "work": True,
     }
     assert second["cut"] is None and "lts/2.4" in second["refused"]
 

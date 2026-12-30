@@ -37,7 +37,9 @@
     },
     "plan": {
       "type": "object",
-      "required": ["branch", "last", "version", "cut", "ends", "refused", "notice"],
+      "required": [
+        "branch", "last", "version", "cut", "ends", "refused", "notice", "unfinished", "work"
+      ],
       "additionalProperties": false,
       "properties": {
         "branch": { "type": "string", "minLength": 1 },
@@ -64,6 +66,14 @@
         "notice": {
           "description": "A message for the person that is not a failure, or null.",
           "type": ["string", "null"]
+        },
+        "unfinished": {
+          "description": "True when an earlier run stopped, or when its alert is still open.",
+          "type": "boolean"
+        },
+        "work": {
+          "description": "True when `cr release` has something to do for this branch.",
+          "type": "boolean"
         }
       }
     }

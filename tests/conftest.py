@@ -12,7 +12,7 @@ def plain_git(monkeypatch):
     for name in list(os.environ):
         if name.startswith("GIT_") or name in {"GH_TOKEN", "GITHUB_TOKEN"}:
             monkeypatch.delenv(name)
-    monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(Path(__file__).with_name("gitconfig")))
     monkeypatch.setenv("GIT_CONFIG_SYSTEM", os.devnull)
     for role in ("AUTHOR", "COMMITTER"):
         monkeypatch.setenv(f"GIT_{role}_NAME", "Test")
@@ -22,8 +22,10 @@ def plain_git(monkeypatch):
 class Repo:
     """A real git repo that a test builds one commit at a time."""
 
-    def __init__(self, path: Path, object_format: str = "sha1"):
+    def __init__(self, path: Path, object_format: str = "sha1", is_new: bool = True):
         self.path = path
+        if not is_new:
+            return
         path.mkdir(parents=True, exist_ok=True)
         self.git("init", "-q", "-b", "main", f"--object-format={object_format}")
 
@@ -62,8 +64,14 @@ def repo(tmp_path):
     return Repo(tmp_path / "repo")
 
 
+@pytest.fixture(scope="session")
+def world_template(tmp_path_factory):
+    """The first world of a session. Each later one is a copy, because git starts are slow."""
+    return tmp_path_factory.mktemp("template")
+
+
 @pytest.fixture
-def world(tmp_path, monkeypatch):
+def world(tmp_path, monkeypatch, world_template):
     from world import World
 
-    return World(tmp_path, monkeypatch)
+    return World(tmp_path / "world", monkeypatch, world_template)

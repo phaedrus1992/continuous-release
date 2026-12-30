@@ -61,3 +61,11 @@ def test_ended_and_deleted_branch_does_not_come_back(world):
     assert world.branches() == ["main"]
     world.release("main")
     assert world.branches() == ["main"]
+
+
+@pytest.mark.parametrize("stop_at", STEPS[:-1])
+def test_second_try_of_a_manual_run_finishes(world, stop_at):
+    with pytest.raises(Stopped):
+        world.release("main", asked="3.0.0", stop_after=stop_at)
+    assert world.release("main", asked="3.0.0") == V("3.0.0")
+    assert world.releases() == [V("2.4.1"), V("3.0.0")]

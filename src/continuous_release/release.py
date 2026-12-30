@@ -79,9 +79,10 @@ def release_branch(
 def propose(job: Job) -> None:
     """Cut the LTS branch that is due, and open the version PR."""
     plan = job.plan
-    if plan.asked and plan.refused:
-        raise ReleaseError(plan.refused)
     pr = _unfinished_pr(job)
+    # A second try of the same manual run asks for the version that the first try tagged.
+    if plan.refused and plan.asked and (pr is None or pr.version != plan.asked):
+        raise ReleaseError(plan.refused)
     if pr is not None and pr.state == "open":
         pr = _keep_or_close(job, pr)
     if pr is not None:
@@ -231,8 +232,8 @@ def _unfinished_pr(job: Job) -> VersionPr | None:
 
 
 def _keep_or_close(job: Job, pr: VersionPr) -> VersionPr | None:
-    if job.plan.asked and job.plan.version != pr.version:
-        reason = f"A person asked for {job.plan.version}."
+    if job.plan.asked and job.plan.asked != pr.version:
+        reason = f"A person asked for {job.plan.asked}."
     elif job.forge.run_result(job.config.ci_workflow, pr.head) == "failure":
         reason = f"{job.config.ci_workflow} failed. This run starts again from {job.branch}."
     else:

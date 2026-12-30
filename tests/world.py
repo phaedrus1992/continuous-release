@@ -1,5 +1,6 @@
 """A project with a bare origin, a clone of a person, a clone of the runner, and a fake GitHub."""
 
+import shutil
 from datetime import date, timedelta
 
 from conftest import Repo
@@ -32,20 +33,29 @@ class Stopped(Exception):
 
 
 class World:
-    def __init__(self, path, monkeypatch):
+    def __init__(self, path, monkeypatch, template):
         self.monkeypatch = monkeypatch
         # A mark takes its date from git, so git and the plan need the same day.
         monkeypatch.setenv("GIT_COMMITTER_DATE", f"{TODAY.isoformat()}T15:00:00Z")
-        self.origin = Repo(path / "origin")
-        self.origin.git("config", "core.bare", "true")
-        self.dev = Repo(path / "dev")
-        self.dev.git("remote", "add", "origin", str(self.origin.path))
-        self.run = Repo(path / "run")
-        self.run.git("remote", "add", "origin", str(self.origin.path))
+        is_new = not (template / "run").exists()
+        if not is_new:
+            shutil.copytree(template, path, dirs_exist_ok=True, symlinks=True)
+        self.origin, self.dev, self.run = (
+            Repo(path / name, is_new=is_new) for name in ("origin", "dev", "run")
+        )
         self.forge = FakeForge(self.origin.path)
         self.config = Config("ci.yml", "publish.yml", ("VERSION",), None, 6, False)
         self.waits = Waits(0, 1, 1, start_minutes=0, merge_minutes=1)
         self.today = TODAY
+        if is_new:
+            self._build()
+            shutil.copytree(path, template, dirs_exist_ok=True, symlinks=True)
+
+    def _build(self):
+        self.origin.git("config", "core.bare", "true")
+        for clone in (self.dev, self.run):
+            # A relative path lets a copy of the whole folder work.
+            clone.git("remote", "add", "origin", "../origin")
         self.write("VERSION", "2.4.1\n", "feat: start")
         self.dev.git("push", "-q", "origin", "HEAD:refs/tags/v2.4.1")
         remote.fetch(self.run.path)

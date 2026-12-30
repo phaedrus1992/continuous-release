@@ -35,7 +35,11 @@ class Cut:
 
 @dataclass(frozen=True)
 class BranchPlan:
-    """What one run does with one branch. `asked` is true when a person gave the version."""
+    """What one run does with one branch.
+
+    `asked` is the version that a person gave. `unfinished` is true when an earlier run stopped,
+    or when its alert is still open.
+    """
 
     branch: str
     last: Version | None
@@ -44,12 +48,13 @@ class BranchPlan:
     ends: bool = False
     refused: str | None = None
     notice: str | None = None
-    asked: bool = False
+    asked: Version | None = None
+    unfinished: bool = False
 
     @property
     def has_work(self) -> bool:
-        """True when a run writes something, or fails, for this branch."""
-        return bool(self.version or self.cut or self.ends or self.refused)
+        """True when `cr release` has something to do for this branch."""
+        return bool(self.version or self.cut or self.ends or self.refused or self.unfinished)
 
 
 def support_end(cut: date, months: int) -> date:
@@ -64,7 +69,7 @@ def plan_main(
     state: BranchState, marks: list[LtsMark], today: date, asked: Version | None
 ) -> BranchPlan:
     """Plan the release and the cut of the main branch."""
-    plan = BranchPlan(state.name, state.last, asked or state.next, asked=asked is not None)
+    plan = BranchPlan(state.name, state.last, asked or state.next, asked=asked)
     last = state.last
     if last is None:
         return plan if asked else replace(plan, notice=_first_release_notice(state.name))
@@ -138,6 +143,8 @@ def _plan_data(plan: BranchPlan) -> dict[str, Any]:
         "ends": plan.ends,
         "refused": plan.refused,
         "notice": plan.notice,
+        "unfinished": plan.unfinished,
+        "work": plan.has_work,
     }
 
 
