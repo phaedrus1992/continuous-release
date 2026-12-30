@@ -22,7 +22,8 @@ The commit types decide the version:
 | `!` after the type, or a `BREAKING CHANGE:` footer | major (a minor before 1.0.0) |
 | `chore`, `ci`, `docs`, `refactor`, `style`, `test` | none |
 
-A change that a later commit reverts before the release does not count. Its revert counts as a patch.
+A change that `git revert` takes back before the release does not count, and its revert counts as a patch.
+Keep the line `This reverts commit <sha>.` that git writes, because the tool reads it.
 
 For each branch that has something to release, a run does these steps:
 
@@ -32,7 +33,8 @@ For each branch that has something to release, a run does these steps:
 4. Wait for the publish workflow of the project, which starts from the tag.
 5. Publish the GitHub release.
 
-A run that stops in the middle does no harm. The next run continues the same version.
+A run that stops in the middle does no harm.
+Once the version pull request is open, the next run continues the same version. Before that, it plans again.
 
 A run creates an LTS branch from the last release of `main` in two cases: in the first run of a calendar quarter, and before a new major.
 The tag `lts/X.Y` records the start of the support time.
@@ -57,6 +59,13 @@ Create one GitHub App with these repository permissions, and install it on the p
 | Checks | read |
 
 Store the client ID as the variable `CR_APP_CLIENT_ID`, and the private key as the secret `CR_APP_PRIVATE_KEY`.
+
+Each person who can push a branch can read a repo secret with a workflow on that branch.
+When other people can push to the project, keep the key in a deployment environment:
+
+1. Create an environment, such as `continuous-release`, and let only the branch `main` deploy to it.
+2. Store `CR_APP_PRIVATE_KEY` as a secret of that environment, and not as a repo secret.
+3. In the weekly workflow below, add the input `environment: continuous-release`, and remove the `secrets` block.
 
 ### 2. Change the repo settings
 
@@ -83,9 +92,12 @@ version_files = ["Cargo.toml", "Cargo.lock"]
 | `ci_workflow` | required | The file name of the CI workflow. It must pass before a release. |
 | `publish_workflow` | none | The file name of the workflow that starts from the tag. The GitHub release stays a draft until it passes. |
 | `version_files` | `[]` | The files that hold the version: `Cargo.toml`, `Cargo.lock`, `pyproject.toml`, `uv.lock`, or `VERSION`, in any folder. |
-| `prepare` | none | A script that runs before the version commit, for each other file. It gets `NEW_VERSION` and `OLD_VERSION`, and no token. |
+| `prepare` | none | A script that runs before the version commit, for each other file. It gets `NEW_VERSION` and `OLD_VERSION`, and its environment holds no token. |
 | `lts_months` | `6` | The support time of an LTS branch, in months. |
 | `summary` | `false` | Reserved for a prose summary of each release. It has no effect yet. |
+
+The `prepare` script runs in the job that holds the app token, so review a change to it like a change to a workflow.
+The publish workflow can add files to the draft, but it must not publish the release itself.
 
 `version_files` changes the version of the package only.
 When a workspace names its own packages with a version, change those lines in the `prepare` script.
@@ -144,7 +156,7 @@ jobs:
 
 ### 5. Check the commit messages
 
-A commit with a message that the tool cannot read is not in the changelog.
+A commit with a message that the tool cannot read is not in the changelog. The plan in the job summary names it.
 Add this job to the CI workflow, and make it a required check:
 
 ```yaml
@@ -195,7 +207,11 @@ Correct the problem, then start the workflow again, or wait for the next week.
 | An LTS branch accepts a patch only | Revert the feature or the breaking change on the LTS branch. |
 | The tag `lts/X.Y` does not exist | Create the tag as the alert says. |
 | The branch holds changes after its support time | Start a run. It releases them, then deletes the branch. |
-| The app token cannot be made | Check the client ID, the private key, and that the app is installed on the repo. |
+| The branch holds commits with messages that are not readable | Delete the branch by hand, or add a commit of a releasing type to release them. |
+| The app did not push the head commit of the pull request | Look at that commit. Then close the pull request, and delete its branch. |
+| A release has no version pull request of this app | Delete the branch that the alert names, or publish the draft by hand. |
+| A workflow did not end in time | Look at that run. Start a run after it ends. |
+| The release job failed outside a release step | Look at the log. When no app token was made, check the client ID, the private key, and that the app is installed on the repo. |
 
 ## Mark only the highest version as latest
 

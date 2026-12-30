@@ -171,12 +171,17 @@ def test_reverted_change_does_not_raise_the_version(repo, subject):
     assert changes.startswith("### Reverted")
 
 
-def test_change_with_a_reverted_revert_counts(repo):
+@pytest.mark.parametrize("reverts", range(6))
+def test_change_counts_when_its_reverts_are_an_even_number(repo, reverts):
     repo.commit("feat: start")
     repo.tag("v2.4.1")
-    first = revert(repo, repo.commit("feat: x"), "feat: x")
-    revert(repo, first, 'Revert "feat: x"')
-    assert next_version(repo.path, "main") == Version(2, 5, 0)
+    subject = "feat: x"
+    commit = repo.commit(subject)
+    for _ in range(reverts):
+        commit = revert(repo, commit, subject)
+        subject = f'Revert "{subject}"'
+    want = Version(2, 5, 0) if reverts % 2 == 0 else Version(2, 4, 2)
+    assert next_version(repo.path, "main") == want
 
 
 def test_revert_of_an_older_release_is_listed(repo):

@@ -1,13 +1,18 @@
 """Checks the parts of the workflows that no linter reads."""
 
+import json
+import os
 import re
+import subprocess
 import tomllib
 from pathlib import Path
 
+import pytest
 import yaml
 
 from continuous_release.cli import WAITS
 from continuous_release.config import load_config
+from continuous_release.report import alert_markdown
 
 ROOT = Path(__file__).parents[1]
 WORKFLOWS = ROOT / ".github" / "workflows"
@@ -40,7 +45,7 @@ def test_each_phase_gets_a_new_app_token_and_each_wait_gets_none():
             assert token == "${{ github.token }}"
             order.append(f"wait {command.group(3)}")
     assert order == [
-        *("wait ci", "token", "propose"),
+        *("wait head", "token", "propose"),
         *("wait ci", "token", "land"),
         *("wait publish", "token", "publish"),
     ]
@@ -111,3 +116,90 @@ def test_tools_have_one_version_of_uv():
     build = tomllib.loads((ROOT / "pyproject.toml").read_text())["build-system"]["requires"][0]
     assert len(versions) == 1
     assert versions.pop() in build
+
+
+FAKE_GH = """#!/bin/bash
+echo "$*" >>calls
+case "$1 $2" in
+  "api --paginate")
+    jq -r "${@: -1}" jobs.json
+    ;;
+  "issue list")
+    cat issues.json
+    ;;
+esac
+"""
+
+
+@pytest.fixture
+def alert_job(tmp_path, monkeypatch):
+    """Runs the script of the alert job with a `gh` that answers from files."""
+    gh = tmp_path / "bin" / "gh"
+    gh.parent.mkdir()
+    gh.write_text(FAKE_GH)
+    gh.chmod(0o755)
+    monkeypatch.setenv("GITHUB_REPOSITORY", "owner/repo")
+    monkeypatch.setenv("GITHUB_RUN_ID", "42")
+
+    def run(jobs, issues):
+        (tmp_path / "jobs.json").write_text(json.dumps({"jobs": jobs}))
+        (tmp_path / "issues.json").write_text(json.dumps(issues))
+        env = os.environ | {
+            "PATH": f"{gh.parent}:{os.environ['PATH']}",
+            "GITHUB_SERVER_URL": "https://github.com",
+            "GITHUB_RUN_ATTEMPT": "1",
+            "RUNNER_TEMP": str(tmp_path),
+        }
+        script = steps("alert")[0]["run"]
+        options = ["--noprofile", "--norc", "-eo", "pipefail", "-c", script]
+        subprocess.run(["bash", *options], cwd=tmp_path, env=env, check=True)
+        calls = (tmp_path / "calls").read_text().splitlines()
+        return [call for call in calls if call.startswith(("issue create", "issue comment"))]
+
+    return run
+
+
+def failed(name, conclusion="failure"):
+    return {"name": name, "conclusion": conclusion}
+
+
+def issue(branch, body, *comments):
+    return {
+        "number": 7,
+        "title": f"Release of {branch} failed",
+        "body": body,
+        "comments": [{"body": text} for text in comments],
+    }
+
+
+def test_alert_job_opens_an_issue_for_each_failed_branch(alert_job):
+    calls = alert_job(
+        [
+            failed("Release / Plan", "success"),
+            failed("Release / Release main", "cancelled"),
+            failed("Release release/2.10.x"),
+            failed("Release / Release release/2.4.x", "success"),
+            failed("Release / Alert", None),
+        ],
+        [],
+    )
+    assert len(calls) == 2
+    assert "Release of main failed" in calls[0]
+    assert "Release of release/2.10.x failed" in calls[1]
+    assert all("https://github.com/owner/repo/actions/runs/42" in call for call in calls)
+
+
+def test_alert_job_uses_main_for_a_failed_plan(alert_job):
+    (call,) = alert_job([failed("Release / Plan")], [])
+    assert "Release of main failed" in call
+
+
+def test_alert_job_adds_to_the_open_issue(alert_job):
+    (call,) = alert_job([failed("Release main")], [issue("main", "an older run")])
+    assert call.startswith("issue comment 7 ")
+
+
+def test_alert_job_does_not_repeat_the_alert_of_cr(alert_job):
+    text = alert_markdown("main", "CI failed")
+    assert alert_job([failed("Release main")], [issue("main", text)]) == []
+    assert alert_job([failed("Release main")], [issue("main", "old", "older", text)]) == []
