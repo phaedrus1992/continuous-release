@@ -10,7 +10,8 @@ trim = true
 [git]
 conventional_commits = true
 filter_unconventional = true
-protect_breaking_commits = true
+# The parsers keep each breaking commit. A protected commit would ignore --skip-commit.
+protect_breaking_commits = false
 tag_pattern = "^v[0-9]+[.][0-9]+[.][0-9]+$"
 # `git revert` writes its own subject. The change list and the version need the `revert` type.
 commit_preprocessors = [

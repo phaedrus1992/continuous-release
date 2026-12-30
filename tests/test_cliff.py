@@ -154,3 +154,41 @@ def test_sha256_repo_names_the_format_and_the_fix(tmp_path):
         next_version(repo.path, "main")
     with pytest.raises(CliffError, match=r"sha256.*SHA-1"):
         change_list(repo.path, "main", Version(2, 4, 2))
+
+
+def revert(repo, commit, subject):
+    return repo.commit(f'Revert "{subject}"', body=f"This reverts commit {commit}.")
+
+
+@pytest.mark.parametrize("subject", ["feat: x", "feat!: x", "chore(api)!: x"])
+def test_reverted_change_does_not_raise_the_version(repo, subject):
+    repo.commit("feat: start")
+    repo.tag("v2.4.1")
+    revert(repo, repo.commit(subject), subject)
+    assert next_version(repo.path, "main") == Version(2, 4, 2)
+    changes = change_list(repo.path, "main", Version(2, 4, 2))
+    assert [line[:2] for line in changes.splitlines() if line] == ["##", "- "]
+    assert changes.startswith("### Reverted")
+
+
+def test_change_with_a_reverted_revert_counts(repo):
+    repo.commit("feat: start")
+    repo.tag("v2.4.1")
+    first = revert(repo, repo.commit("feat: x"), "feat: x")
+    revert(repo, first, 'Revert "feat: x"')
+    assert next_version(repo.path, "main") == Version(2, 5, 0)
+
+
+def test_revert_of_an_older_release_is_listed(repo):
+    old = repo.commit("feat: start")
+    repo.tag("v2.4.1")
+    revert(repo, old, "feat: start")
+    assert next_version(repo.path, "main") == Version(2, 4, 2)
+
+
+def test_only_a_revert_commit_takes_a_change_back(repo):
+    repo.commit("feat: start")
+    repo.tag("v2.4.1")
+    feature = repo.commit("feat: x")
+    repo.commit("docs: explain a revert", body=f"This reverts commit {feature}.")
+    assert next_version(repo.path, "main") == Version(2, 5, 0)
