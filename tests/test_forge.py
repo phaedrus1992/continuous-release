@@ -425,6 +425,8 @@ def test_merged_pr_with_a_later_commit_keeps_its_version_commit(gh, forge, last,
     assert forge.version_pr("main") == want
 
 
-def test_merged_pr_with_no_version_commit_does_not_count(gh, forge):
+def test_merged_pr_with_no_version_commit_gives_a_warning(gh, forge, capsys):
     record_pulls(gh, pull(7, merged="2026-01-06", state="closed"), subject="fix: by hand")
     assert forge.version_pr("main") is None
+    text = capsys.readouterr().out
+    assert text.startswith("::warning::") and "#7" in text and "plans again" in text

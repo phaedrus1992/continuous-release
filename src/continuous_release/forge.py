@@ -320,6 +320,10 @@ class GhForge:
             version = subject_version(item["commit"]["message"])
             if version is not None:
                 return VersionPr(number, item["sha"], version, "merged")
+        print(
+            f"::warning::The merged pull request #{number} has no version commit, so it made no "
+            "release. The run plans again"
+        )
         return None
 
     def _runs(self, what: str, sha: str) -> list[dict[str, Any]]:
