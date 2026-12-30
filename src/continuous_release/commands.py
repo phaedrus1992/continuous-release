@@ -13,14 +13,17 @@ class CommandError(RuntimeError):
     """An external command failed, or did not end in time."""
 
 
-def run(argv: Sequence[str], cwd: Path, env: Mapping[str, str] | None = None) -> str:
-    """Run `argv` in `cwd` and return its stdout. `env` adds to the environment."""
+def run(
+    argv: Sequence[str], cwd: Path, env: Mapping[str, str] | None = None, text: str | None = None
+) -> str:
+    """Run `argv` in `cwd` and return its stdout. `env` adds to the environment, `text` is stdin."""
     shown = shlex.join(argv)
     try:
         done = subprocess.run(
             argv,
             cwd=cwd,
             env={**os.environ, **(env or {})},
+            input=text or "",
             check=True,
             capture_output=True,
             encoding="utf-8",
