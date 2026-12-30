@@ -1,6 +1,9 @@
+import json
 import re
 
 import pytest
+from hypothesis import example, given
+from hypothesis import strategies as st
 
 from continuous_release.config import Config, ConfigError, load_config
 
@@ -72,4 +75,25 @@ def test_bad_file_names_the_problem(tmp_path, text, word):
 
 def test_missing_file_names_the_path(tmp_path):
     with pytest.raises(ConfigError, match=r"\.github/continuous-release\.toml"):
+        load_config(tmp_path)
+
+
+@example("a\0b", "prepare")
+@given(st.text(), st.sampled_from(["ci_workflow", "publish_workflow", "prepare", "version_files"]))
+def test_any_text_gives_a_configuration_or_a_config_error(tmp_path_factory, text, name):
+    root = tmp_path_factory.mktemp("any")
+    # A JSON string is a TOML string, except for the characters that JSON leaves as they are.
+    value = json.dumps(text).replace("\x7f", "\\u007f")
+    fields = {"ci_workflow": '"ci.yml"', name: f"[{value}]" if name == "version_files" else value}
+    write_config(root, "".join(f"{key} = {item}\n" for key, item in fields.items()))
+    try:
+        load_config(root)
+    except ConfigError as error:
+        assert name in str(error) or "TOML" in str(error)
+
+
+@pytest.mark.parametrize("line", ['prepare = "a\\u0000b"', 'version_files = ["a\\u0000b"]'])
+def test_path_with_a_nul_character_names_the_field(tmp_path, line):
+    write_config(tmp_path, f'ci_workflow = "ci.yml"\n{line}\n')
+    with pytest.raises(ConfigError, match=line.split(" ")[0]):
         load_config(tmp_path)

@@ -102,7 +102,7 @@ def _is_bool(value: Any) -> bool:
 
 
 def _is_path(value: Any) -> bool:
-    return isinstance(value, str) and value != ""
+    return isinstance(value, str) and value != "" and "\0" not in value
 
 
 def _is_path_list(value: Any) -> bool:

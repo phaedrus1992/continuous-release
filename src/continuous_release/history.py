@@ -50,11 +50,8 @@ def lts_marks(repo: Path) -> list[LtsMark]:
 def lts_branches(repo: Path) -> list[str]:
     """The `release/X.Y.x` branches of origin, lowest line first."""
     names = git(repo, "for-each-ref", "--format=%(refname:strip=3)", "refs/remotes/origin/release")
-    lines = {name: branch_line(name) for name in names.splitlines()}
-    return sorted(
-        (name for name, line in lines.items() if line is not None),
-        key=lambda name: lines[name] or (0, 0),
-    )
+    lines = ((branch_line(name), name) for name in names.splitlines())
+    return [name for _, name in sorted((line, name) for line, name in lines if line is not None)]
 
 
 def branch_line(name: str) -> tuple[int, int] | None:

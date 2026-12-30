@@ -10,7 +10,14 @@ TIMEOUT_SECONDS = 60
 
 
 class CommandError(RuntimeError):
-    """An external command failed, or did not end in time."""
+    """An external command failed, or did not end in time.
+
+    `status` is its exit status, or `None` when it gave none.
+    """
+
+    def __init__(self, message: str, status: int | None = None) -> None:
+        super().__init__(message)
+        self.status = status
 
 
 def run(
@@ -38,7 +45,8 @@ def run(
         ) from error
     except subprocess.CalledProcessError as error:
         raise CommandError(
-            f"`{shown}` failed with status {error.returncode}: {error.stderr.strip()}"
+            f"`{shown}` failed with status {error.returncode}: {error.stderr.strip()}",
+            error.returncode,
         ) from error
     return done.stdout
 
