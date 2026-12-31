@@ -1,0 +1,5 @@
+name: "Continuous Release"
+description: "Reusable workflows that release main and each LTS branch every week"
+id: "continuous-release"
+
+tags: ["lang-python"]

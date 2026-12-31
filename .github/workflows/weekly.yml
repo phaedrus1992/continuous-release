@@ -1,0 +1,37 @@
+name: Weekly release
+
+on:
+  schedule:
+    - cron: "0 15 * * 2"
+  workflow_dispatch:
+    inputs:
+      branch:
+        description: "The branch to release: all, main, or release/X.Y.x"
+        type: string
+        default: all
+      dry-run:
+        description: Show the plan in the job summary, and write nothing
+        type: boolean
+        default: false
+      version:
+        description: The version to release from main. Empty lets the commits decide
+        type: string
+        default: ""
+
+permissions: {}
+
+jobs:
+  release:
+    name: Release
+    permissions:
+      actions: read
+      contents: read
+      issues: write # for the alert
+    uses: $/.github/workflows/release.yml
+    with:
+      branch: ${{ inputs.branch || 'all' }}
+      dry-run: ${{ inputs.dry-run || false }}
+      version: ${{ inputs.version || '' }}
+      app-client-id: ${{ vars.CR_APP_CLIENT_ID }}
+    secrets:
+      app-private-key: ${{ secrets.CR_APP_PRIVATE_KEY }}

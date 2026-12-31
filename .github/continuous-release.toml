@@ -1,0 +1,2 @@
+ci_workflow = "ci.yml"
+version_files = ["pyproject.toml", "uv.lock"]

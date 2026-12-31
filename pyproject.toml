@@ -1,0 +1,62 @@
+[project]
+name = "continuous-release"
+version = "0.0.0"
+description = "Weekly releases from main, with long-term support branches"
+readme = "README.md"
+license = "Apache-2.0"
+license-files = ["LICENSE"]
+requires-python = ">=3.14"
+# next_version and the changelog headings depend on the exact git-cliff behavior.
+dependencies = [
+  "git-cliff==2.14.2",
+  "jsonschema~=4.26.0",
+]
+
+[project.scripts]
+cr = "continuous_release.cli:main"
+
+[build-system]
+requires = ["uv_build>=0.14.0,<0.15"]
+build-backend = "uv_build"
+
+[dependency-groups]
+dev = [
+  "actionlint-py~=1.7.12.25",
+  "hypothesis~=6.179.0",
+  "pytest~=9.2.0",
+  "pytest-xdist~=3.9.0",
+  "pyyaml~=6.0.5",
+  "ruff~=0.17.8",
+  "ty~=1.5.0",
+  "zizmor~=1.33.1",
+]
+
+[tool.ruff]
+target-version = "py314"
+line-length = 100
+extend-exclude = ["*.md"]
+
+[tool.ruff.lint]
+extend-select = ["ANN", "C901", "PLR0913", "PLR0917"]
+# Any is the honest type of a parsed JSON value before it is checked.
+ignore = ["ANN401"]
+
+[tool.ruff.lint.mccabe]
+max-complexity = 8
+
+[tool.ruff.lint.pylint]
+max-args = 5
+max-positional-args = 5
+
+[tool.ruff.lint.per-file-ignores]
+"tests/*.py" = ["ANN"]
+
+[tool.ty.environment]
+python-version = "3.14"
+extra-paths = ["tests"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-n auto --maxprocesses=6"
+pythonpath = ["tests"]
+filterwarnings = ["error"]

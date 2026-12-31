@@ -1,0 +1,35 @@
+name: Highest version
+description: >-
+  Tells a publish job if its tag is the highest release of the repo, so an older line never takes a
+  mark such as `latest`. Run it after a checkout of the project.
+inputs:
+  tag:
+    description: The release tag, such as v2.4.1
+    required: true
+  token:
+    description: A token that can read the contents of the repo
+    default: ${{ github.token }}
+outputs:
+  highest:
+    description: "`true` when origin has no higher release tag, else `false`"
+    value: ${{ steps.compare.outputs.highest }}
+runs:
+  using: composite
+  steps:
+    - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      with:
+        version: 0.14.0
+        enable-cache: false
+        ignore-empty-workdir: true
+    - name: Compare the tag with the tags of origin
+      id: compare
+      shell: bash
+      env:
+        ACTION: ${{ github.action_path }}
+        GH_TOKEN: ${{ inputs.token }}
+        TAG: ${{ inputs.tag }}
+      run: |
+        root="$ACTION/../.."
+        uv sync --directory "$root" --locked --no-dev
+        highest=$("$root/.venv/bin/cr" is-highest "$TAG")
+        echo "highest=$highest" >>"$GITHUB_OUTPUT"
