@@ -5,7 +5,7 @@ description = "Weekly releases from main, with long-term support branches"
 readme = "README.md"
 license = "Apache-2.0"
 license-files = ["LICENSE"]
-requires-python = ">=3.14"
+requires-python = ">=3.15.3"
 # next_version and the changelog headings depend on the exact git-cliff behavior.
 dependencies = [
   "git-cliff==2.14.2",
