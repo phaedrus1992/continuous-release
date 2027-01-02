@@ -173,6 +173,8 @@ LINES = [
     "# version = '0.0.1'",
     'versions = "0.0.1"',
     "w = ['a', '[b]']",
+    "i = \"it'''s\"",
+    'j = \'say """\'',
 ]
 OTHERS = [
     '[tool.a]\nversion = "2.4.1"',
@@ -222,3 +224,13 @@ def test_prepare_that_is_not_executable_names_the_fix(tmp_path):
     (tmp_path / "p.sh").write_text("#!/bin/sh\n")
     with pytest.raises(VersionFileError, match=r"p\.sh.*executable"):
         run_prepare(tmp_path, "p.sh", {})
+
+
+@pytest.mark.parametrize(
+    "line", ["description = \"it'''s\"", 'description = \'say """\'', "d = \"a \\\" ''' b\""]
+)
+def test_quotes_inside_a_one_line_string_do_not_hide_the_version(tmp_path, line):
+    text = f'[project]\n{line}\nversion = "2.4.1"\n'
+    (tmp_path / "pyproject.toml").write_text(text)
+    set_version(tmp_path, config("pyproject.toml"), NEW)
+    assert (tmp_path / "pyproject.toml").read_text() == text.replace("2.4.1", "2.5.0")

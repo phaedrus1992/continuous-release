@@ -13,6 +13,8 @@ from continuous_release.versions import Version
 
 PREPARE_SECONDS = 600
 _FIX = "Remove it from version_files, and change it in a `prepare` script"
+# The next triple quote, string of one line, or comment.
+_QUOTE = re.compile(r"""(?P<triple>"{3}|'{3})|"(?:\\.|[^"\\])*"|'[^']*'|(?P<comment>#)""")
 _HEADER = re.compile(r"\s*(\[\[?)\s*([^\[\]]+?)\s*\]\]?\s*(?:#.*)?")
 _VERSION_LINE = re.compile(r"""(\s*version\s*=\s*)(["'])([^"']*)\2""")
 _MANIFESTS = {"Cargo.lock": "Cargo.toml", "uv.lock": "pyproject.toml"}
@@ -144,10 +146,11 @@ def _replace(text: str, wanted: Callable[[tuple[str, str], int], bool], new: Ver
     quotes = None
     for at, line in enumerate(lines):
         if quotes is not None:
-            quotes = None if quotes in line else quotes
+            if quotes in line:
+                quotes = _opened(line.partition(quotes)[2])
             continue
         # A string of more than one line can hold text that looks like a table or a key.
-        quotes = next((mark for mark in ('"""', "'''") if line.count(mark) % 2), None)
+        quotes = _opened(line)
         header = _HEADER.fullmatch(line.rstrip())
         if header is not None:
             head = (header.group(1), header.group(2))
@@ -156,6 +159,23 @@ def _replace(text: str, wanted: Callable[[tuple[str, str], int], bool], new: Ver
         elif active and (found := _VERSION_LINE.match(line)):
             lines[at] = f"{found.group(1)}{found.group(2)}{new}{line[found.end() - 1 :]}"
     return "".join(lines)
+
+
+def _opened(line: str) -> str | None:
+    """The triple quote that is still open at the end of `line`, or `None`."""
+    at = 0
+    while (found := _QUOTE.search(line, at)) is not None:
+        mark = found.group("triple")
+        if mark is None:
+            if found.group("comment"):
+                return None
+            at = found.end()
+            continue
+        close = line.find(mark, found.end())
+        if close < 0:
+            return mark
+        at = close + len(mark)
+    return None
 
 
 def _checked(changed: str, name: str, want: dict[str, Any]) -> str:

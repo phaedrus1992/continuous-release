@@ -38,7 +38,8 @@
     "plan": {
       "type": "object",
       "required": [
-        "branch", "last", "version", "cut", "ends", "refused", "notice", "unfinished", "work"
+        "branch", "last", "version", "cut", "ends", "refused", "notice", "unfinished", "work",
+        "end", "commits"
       ],
       "additionalProperties": false,
       "properties": {
@@ -54,6 +55,18 @@
         "cut": {
           "description": "The LTS branch to create, or null.",
           "anyOf": [{ "$ref": "#/$defs/cut" }, { "type": "null" }]
+        },
+        "end": {
+          "description": "The first day with no support, or null for main.",
+          "anyOf": [
+            { "type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$" },
+            { "type": "null" }
+          ]
+        },
+        "commits": {
+          "description": "The count of commits since the last release.",
+          "type": "integer",
+          "minimum": 0
         },
         "ends": {
           "description": "True when the support of the LTS branch is over.",

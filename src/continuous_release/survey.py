@@ -81,13 +81,21 @@ def plan_branch(repo: Path, config: Config, request: Request, today: date) -> Br
         plan = plan_lts(state, marks.get(branch), today, config.lts_months)
     unread = [] if last is None else unreadable_commits(repo, f"{last.tag}..{head}")
     if unread:
-        shown = ", ".join(commit for commit, _ in unread[:10])
-        notice = (
-            "The change list can miss these commits, because the subject of each one is not "
-            f"`type(scope): subject` with a known type: {shown}"
-        )
-        plan = replace(plan, notice=notice)
-    return replace(plan, head=head)
+        plan = replace(plan, notice=_unread_notice([commit for commit, _ in unread]))
+    span = head if last is None else f"{last.tag}..{head}"
+    commits = int(git(repo, "rev-list", "--count", span))
+    return replace(plan, head=head, commits=commits)
+
+
+def _unread_notice(commits: list[str]) -> str:
+    shown = ", ".join(commits[:10])
+    if len(commits) > 10:
+        shown += f" and {len(commits) - 10} more"
+    return (
+        "The change list can miss these commits. Each one has a subject that is not "
+        "`type(scope): subject` with a known type, or a body that starts on the second line: "
+        f"{shown}"
+    )
 
 
 def unreadable_commits(repo: Path, span: str) -> list[tuple[str, str]]:

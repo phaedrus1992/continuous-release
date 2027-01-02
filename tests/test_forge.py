@@ -430,3 +430,46 @@ def test_merged_pr_with_no_version_commit_gives_a_warning(gh, forge, capsys):
     assert forge.version_pr("main") is None
     text = capsys.readouterr().out
     assert text.startswith("::warning::") and "#7" in text and "plans again" in text
+
+
+RUNS = st.lists(
+    st.fixed_dictionaries(
+        {
+            "event": st.sampled_from(["push", "pull_request", "workflow_dispatch"]),
+            "head_branch": st.sampled_from(["main", "other"]),
+            "status": st.sampled_from(["completed", "in_progress"]),
+            "conclusion": st.sampled_from(["success", "failure", "cancelled", "skipped"]),
+        }
+    ),
+    max_size=6,
+)
+
+
+def _model(runs):
+    newest = {}
+    for run in runs:
+        if run["head_branch"] == "main" and run["conclusion"] != "skipped":
+            newest["pull_request" if run["event"] == "pull_request" else "push"] = run
+    if not newest:
+        return "none"
+    if any(run["status"] != "completed" for run in newest.values()):
+        return "running"
+    results = [run["conclusion"] for run in newest.values()]
+    if "failure" in results:
+        return "failure"
+    return "cancelled" if "cancelled" in results else "success"
+
+
+@given(RUNS)
+def test_run_result_follows_the_model(runs):
+    # The list order is the order of creation, and GitHub can return it in any order.
+    items = [
+        run | {"created_at": f"2026-01-01T00:00:{at:02}Z", "head_repository": {"full_name": "o/r"}}
+        for at, run in enumerate(runs)
+    ]
+    pages = [{"workflow_runs": items[::-1]}]
+    with pytest.MonkeyPatch.context() as patch:
+        fake = Gh()
+        fake.on("api", out=pages)
+        patch.setattr(subprocess, "run", fake)
+        assert GhForge("o/r").run_result("ci.yml", SHA, "main") == _model(runs)

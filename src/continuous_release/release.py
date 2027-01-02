@@ -360,7 +360,9 @@ def _notes(repo: Path, pr: VersionPr) -> str:
         return extract(git(repo, "show", f"{pr.head}:{CHANGELOG}"), pr.version)
     except KeyError:
         # The merged commit cannot change, and the release must not stop for ever.
-        return f"The changes are in {CHANGELOG}."
+        text = f"The change list of {pr.version} is missing from {CHANGELOG}."
+        print(f"::warning::{text} Correct the text of the release by hand")
+        return text
 
 
 def _head(job: Job) -> str:
