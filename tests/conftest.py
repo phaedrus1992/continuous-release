@@ -4,6 +4,12 @@ from datetime import UTC, date, datetime
 from pathlib import Path
 
 import pytest
+from hypothesis import settings
+
+# Many property tests write files or run a program, and their time follows the load of the
+# machine. A time limit for each example fails them at random.
+settings.register_profile("no-deadline", deadline=None)
+settings.load_profile("no-deadline")
 
 
 @pytest.fixture(autouse=True)

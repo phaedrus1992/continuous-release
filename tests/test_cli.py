@@ -414,3 +414,24 @@ def test_head_wait_ends_when_its_time_is_over(project, monkeypatch, tmp_path):
     monkeypatch.setattr(cli.release, "is_replaced", lambda job, end: True)
     assert cli.main(["wait", "--branch", "main", "--for", "head"]) == 0
     assert output(tmp_path).count("commit=") == 1
+
+
+def test_prepare_writes_the_patch_that_release_takes(project, tmp_path):
+    script = project.dev.path / "prepare.sh"
+    script.write_text("#!/bin/sh\necho a >chart.txt\n")
+    script.chmod(0o755)
+    project.write(".github/continuous-release.toml", CONFIG + 'prepare = "prepare.sh"\n', "feat: x")
+    project.run.git("fetch", "-q", "origin")
+    project.run.git("checkout", "-q", "--detach", "origin/main")
+    out = str(tmp_path / "prepared")
+    assert cli.main(["prepare", "--branch", "main", "--out", out]) == 0
+    args = ["release", "--branch", "main", "--phase", "propose", "--prepared", out]
+    assert cli.main(args) == 0
+    assert project.file(project.head("continuous-release/main"), "chart.txt") == "a"
+
+
+def test_prepare_says_why_it_writes_no_patch(project, tmp_path, capsys):
+    out = tmp_path / "prepared"
+    assert cli.main(["prepare", "--branch", "main", "--out", str(out)]) == 0
+    assert "main: no patch, because the project has no prepare script" in capsys.readouterr().out
+    assert not out.exists()

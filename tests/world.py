@@ -8,6 +8,7 @@ from fake_forge import FakeForge
 
 from continuous_release import remote
 from continuous_release.config import Config
+from continuous_release.prepare import write_patch
 from continuous_release.release import Job, Waits, release_branch
 from continuous_release.survey import Request, plan_branch
 from continuous_release.versions import Version
@@ -88,7 +89,13 @@ class World:
         with self.monkeypatch.context() as patch:
             if stop_after is not None:
                 self._stop_after(patch, stop_after)
-            return release_branch(Job(self.run.path, self.forge, self.config, plan, self.waits))
+            prepared = None
+            if self.config.prepare is not None:
+                prepared = self.run.path.parent / "prepared"
+                shutil.rmtree(prepared, ignore_errors=True)
+                write_patch(self.run.path, self.config, plan, prepared)
+            job = Job(self.run.path, self.forge, self.config, plan, self.waits, prepared=prepared)
+            return release_branch(job)
 
     def next_quarter(self):
         self.today += timedelta(days=91)

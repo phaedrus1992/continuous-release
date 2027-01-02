@@ -11,13 +11,14 @@ from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import NoReturn
 
-from continuous_release import release, remote
+from continuous_release import prepare, release, remote
 from continuous_release.cliff import CliffError, change_list
 from continuous_release.commands import CommandError
 from continuous_release.config import ConfigError, load_config
 from continuous_release.forge import Forge, ForgeError, GhForge
 from continuous_release.history import branch_line
 from continuous_release.plan import BranchPlan, to_json
+from continuous_release.prepare import PrepareError
 from continuous_release.release import Job, ReleaseError, Waits
 from continuous_release.report import alert_markdown, plan_markdown
 from continuous_release.survey import (
@@ -41,6 +42,7 @@ ERRORS = (
     CommandError,
     ConfigError,
     ForgeError,
+    PrepareError,
     ReleaseError,
     VersionFileError,
     ValueError,
@@ -112,7 +114,16 @@ def _parser() -> argparse.ArgumentParser:
     make.add_argument(
         "--proposed", type=_version, help="the version that the phase `propose` gave as its output"
     )
+    make.add_argument("--prepared", type=Path, help="the folder that `cr prepare` wrote")
     make.set_defaults(command=_release)
+
+    script = commands.add_parser(
+        "prepare", help="run the prepare script, and write its changes as a patch"
+    )
+    script.add_argument("--branch", type=_branch, required=True)
+    script.add_argument("--version", type=_version, help=f"the version to release from {MAIN}")
+    script.add_argument("--out", type=Path, required=True, help="the folder for the patch")
+    script.set_defaults(command=_prepare, needs_repo=False)
 
     wait = commands.add_parser("wait", help="wait for a workflow run between two phases")
     wait.add_argument("--branch", type=_branch, required=True)
@@ -237,10 +248,25 @@ def _fail(branch: str, forge: Forge, error: Exception) -> int:
     return 1
 
 
+def _prepare(args: argparse.Namespace) -> int:
+    # The job of this command has no app token, and its checkout keeps no credential. The
+    # command reads the refs that the checkout fetched.
+    repo = Path.cwd()
+    config = load_config(repo)
+    if is_over(repo, config, args.branch, _today()):
+        skipped = "the support of the branch is over"
+    else:
+        plan = plan_branch(repo, config, Request(args.branch, args.version), _today())
+        skipped = prepare.write_patch(repo, config, plan, args.out)
+    print(f"{args.branch}: " + (f"no patch, because {skipped}" if skipped else "patch written"))
+    return 0
+
+
 def _run_phases(args: argparse.Namespace, forge: Forge) -> Version | None:
     job = _job(Request(args.branch, args.version, args.commit), forge)
     if job is None:
         return None
+    job = replace(job, prepared=args.prepared)
     if args.phase is None:
         return release.release_branch(job)
     version = PHASES[args.phase](replace(job, proposed=args.proposed))
