@@ -414,3 +414,19 @@ def test_head_wait_ends_when_its_time_is_over(project, monkeypatch, tmp_path):
     monkeypatch.setattr(cli.release, "is_replaced", lambda job, end: True)
     assert cli.main(["wait", "--branch", "main", "--for", "head"]) == 0
     assert output(tmp_path).count("commit=") == 1
+
+
+@pytest.mark.parametrize("args", [[], ["--json"]])
+def test_plan_warns_on_stderr_without_changing_output(project, capsys, monkeypatch, args):
+    plan_branch = cli.plan_branch
+    notice = "Unreadable commits: 10%\n::error::not an annotation"
+    monkeypatch.setattr(
+        cli, "plan_branch", lambda *a, **kw: replace(plan_branch(*a, **kw), notice=notice)
+    )
+    assert cli.main(["plan", *args]) == 0
+    out, err = capsys.readouterr()
+    assert err == "::warning::Unreadable commits: 10%25%0A::error::not an annotation\n"
+    if args:
+        assert json.loads(out)["plans"][0]["notice"] == notice
+    else:
+        assert "Unreadable commits" in out
