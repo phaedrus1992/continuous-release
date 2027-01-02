@@ -1,7 +1,7 @@
 import tomllib
 
 import pytest
-from hypothesis import given
+from hypothesis import assume, example, given
 from hypothesis import strategies as st
 
 from continuous_release.config import Config
@@ -234,3 +234,23 @@ def test_quotes_inside_a_one_line_string_do_not_hide_the_version(tmp_path, line)
     (tmp_path / "pyproject.toml").write_text(text)
     set_version(tmp_path, config("pyproject.toml"), NEW)
     assert (tmp_path / "pyproject.toml").read_text() == text.replace("2.4.1", "2.5.0")
+
+
+QUOTE_MARKS = ['"', "'", '"""', "'''"]
+BODIES = st.text(alphabet="\"'#\\= a\n", max_size=10)
+
+
+@given(st.sampled_from(QUOTE_MARKS), BODIES)
+@example('"""', 'a \\""" b')
+@example('"""', '"#')
+def test_no_string_hides_the_version(tmp_path_factory, mark, body):
+    text = f'[project]\nk = {mark}{body}{mark}\nversion = "2.4.1"\n'
+    try:
+        data = tomllib.loads(text)
+    except tomllib.TOMLDecodeError:
+        assume(False)
+    assume(data["project"]["version"] == "2.4.1")
+    root = tmp_path_factory.mktemp("strings")
+    (root / "pyproject.toml").write_text(text)
+    set_version(root, config("pyproject.toml"), NEW)
+    assert tomllib.loads((root / "pyproject.toml").read_text())["project"]["version"] == str(NEW)

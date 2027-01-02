@@ -15,6 +15,12 @@ PREPARE_SECONDS = 600
 _FIX = "Remove it from version_files, and change it in a `prepare` script"
 # The next triple quote, string of one line, or comment.
 _QUOTE = re.compile(r"""(?P<triple>"{3}|'{3})|"(?:\\.|[^"\\])*"|'[^']*'|(?P<comment>#)""")
+# The end of a string of more than one line. It can hold two more quotes, and only a basic
+# string has escapes.
+_CLOSE = {
+    '"""': re.compile(r'\\.|(?P<end>"{3,5})'),
+    "'''": re.compile(r"(?P<end>'{3,5})"),
+}
 _HEADER = re.compile(r"\s*(\[\[?)\s*([^\[\]]+?)\s*\]\]?\s*(?:#.*)?")
 _VERSION_LINE = re.compile(r"""(\s*version\s*=\s*)(["'])([^"']*)\2""")
 _MANIFESTS = {"Cargo.lock": "Cargo.toml", "uv.lock": "pyproject.toml"}
@@ -146,8 +152,8 @@ def _replace(text: str, wanted: Callable[[tuple[str, str], int], bool], new: Ver
     quotes = None
     for at, line in enumerate(lines):
         if quotes is not None:
-            if quotes in line:
-                quotes = _opened(line.partition(quotes)[2])
+            if (end := _close(line, quotes, 0)) is not None:
+                quotes = _opened(line[end:])
             continue
         # A string of more than one line can hold text that looks like a table or a key.
         quotes = _opened(line)
@@ -171,11 +177,17 @@ def _opened(line: str) -> str | None:
                 return None
             at = found.end()
             continue
-        close = line.find(mark, found.end())
-        if close < 0:
+        end = _close(line, mark, found.end())
+        if end is None:
             return mark
-        at = close + len(mark)
+        at = end
     return None
+
+
+def _close(line: str, mark: str, at: int) -> int | None:
+    """The position after the quotes that end the string of `mark`, or `None`."""
+    ends = (found.end() for found in _CLOSE[mark].finditer(line, at) if found["end"])
+    return next(ends, None)
 
 
 def _checked(changed: str, name: str, want: dict[str, Any]) -> str:
