@@ -178,7 +178,7 @@ def test_json_holds_each_field():
         "notice": None,
         "unfinished": False,
         "end": None,
-        "commits": 0,
+        "commits": None,
         "work": True,
     }
     assert second["cut"] is None and "lts/2.4" in second["refused"]
@@ -206,3 +206,8 @@ def test_refused_lts_plan_keeps_its_end_date():
 
 def test_main_plan_has_no_end_date():
     assert main("2.4.1", "2.4.2").end is None
+
+
+def test_a_branch_that_cannot_be_planned_gives_no_count_and_no_end():
+    data = json.loads(to_json([BranchPlan("release/2.4.x", None, None, refused="broken")]))
+    assert (data["plans"][0]["commits"], data["plans"][0]["end"]) == (None, None)

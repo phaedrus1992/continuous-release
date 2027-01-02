@@ -52,7 +52,7 @@ class BranchPlan:
     unfinished: bool = False
     head: str | None = None
     end: date | None = None
-    commits: int = 0
+    commits: int | None = None
 
     @property
     def has_work(self) -> bool:
