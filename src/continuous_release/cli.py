@@ -56,6 +56,10 @@ The JSON is one object with the list `plans`, one item for each branch:
   cut: the LTS branch to create, or null. It holds `line`, `at` (the release that the branch
     starts from), and `reason` (quarter or major)
   ends: true when the support of the LTS branch is over
+  end: the first day with no support, such as 2027-02-28. It is null for main, and when
+    the support time is not known
+  commits: the count of commits since the last release, without merge commits, or null
+    when the branch has no plan
   refused: the reason that the run cannot release this branch, or null
   notice: a message that is not a failure, or null
   unfinished: true when an earlier run stopped, or when its alert is still open
@@ -64,7 +68,8 @@ The JSON is one object with the list `plans`, one item for each branch:
 Example:
 {"plans": [{"branch": "main", "last": "2.4.1", "version": "2.5.0",
   "cut": {"line": "2.4", "at": "2.4.1", "reason": "quarter"}, "ends": false,
-  "refused": null, "notice": null, "unfinished": false, "work": true}]}
+  "refused": null, "notice": null, "unfinished": false, "work": true,
+  "end": null, "commits": 3}]}
 """
 
 

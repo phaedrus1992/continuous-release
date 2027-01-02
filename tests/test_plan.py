@@ -122,7 +122,8 @@ def test_asked_version_needs_no_releasing_commit():
 
 
 def test_lts_releases_a_patch():
-    assert lts("2.4.1", "2.4.2") == BranchPlan("release/2.4.x", V("2.4.1"), V("2.4.2"))
+    want = BranchPlan("release/2.4.x", V("2.4.1"), V("2.4.2"), end=date(2026, 10, 7))
+    assert lts("2.4.1", "2.4.2") == want
 
 
 @pytest.mark.parametrize("following", ["2.5.0", "3.0.0"])
@@ -176,6 +177,8 @@ def test_json_holds_each_field():
         "refused": None,
         "notice": None,
         "unfinished": False,
+        "end": None,
+        "commits": None,
         "work": True,
     }
     assert second["cut"] is None and "lts/2.4" in second["refused"]
@@ -190,3 +193,21 @@ def test_table_cell_has_no_line_break():
     plan = BranchPlan("main", None, None, refused="git failed:\nfatal: a | b\n")
     row = plan_markdown([plan], {}).splitlines()[-1]
     assert row == "| `main` | none | none | Refused: git failed: fatal: a \\| b |"
+
+
+def test_lts_plan_gives_its_end_date():
+    mark = LtsMark((2, 4), date(2026, 8, 31), "quarter")
+    assert lts("2.4.1", None, mark=mark, today=date(2026, 9, 1)).end == date(2027, 2, 28)
+
+
+def test_refused_lts_plan_keeps_its_end_date():
+    assert lts("2.4.1", "2.5.0").end == date(2026, 10, 7)
+
+
+def test_main_plan_has_no_end_date():
+    assert main("2.4.1", "2.4.2").end is None
+
+
+def test_a_branch_that_cannot_be_planned_gives_no_count_and_no_end():
+    data = json.loads(to_json([BranchPlan("release/2.4.x", None, None, refused="broken")]))
+    assert (data["plans"][0]["commits"], data["plans"][0]["end"]) == (None, None)

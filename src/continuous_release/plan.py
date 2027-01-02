@@ -51,6 +51,8 @@ class BranchPlan:
     asked: Version | None = None
     unfinished: bool = False
     head: str | None = None
+    end: date | None = None
+    commits: int | None = None
 
     @property
     def has_work(self) -> bool:
@@ -108,7 +110,8 @@ def plan_lts(state: BranchState, mark: LtsMark | None, today: date, months: int)
             f"Cannot release {state.name}: the tag lts/{text} does not exist, so its support time "
             f"is not known. Create the annotated tag lts/{text} with the line `reason: quarter`",
         )
-    plan = replace(plan, ends=today >= support_end(mark.cut, months))
+    end = support_end(mark.cut, months)
+    plan = replace(plan, ends=today >= end, end=end)
     if state.last is None or state.last.line != line:
         return _refuse(
             plan,
@@ -146,6 +149,8 @@ def _plan_data(plan: BranchPlan) -> dict[str, Any]:
         "notice": plan.notice,
         "unfinished": plan.unfinished,
         "work": plan.has_work,
+        "end": None if plan.end is None else plan.end.isoformat(),
+        "commits": plan.commits,
     }
 
 

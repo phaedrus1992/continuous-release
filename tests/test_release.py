@@ -684,12 +684,13 @@ def test_cancelled_head_names_the_fix(world):
         release.propose(job(world))
 
 
-def test_merged_changelog_without_the_section_does_not_stop_the_release(world):
+def test_merged_changelog_without_the_section_does_not_stop_the_release(world, capsys):
     world.commit("feat: x")
     release.propose(job(world))
     pr = world.forge.version_pr("main")
     notes = release._notes(world.run.path, replace(pr, version=V("9.9.9")))
-    assert "CHANGELOG.md" in notes
+    assert notes == "The change list of 9.9.9 is missing from CHANGELOG.md."
+    assert "::warning::" in capsys.readouterr().out
 
 
 def test_deleted_lts_branch_does_not_free_its_quarter(world):
@@ -722,3 +723,33 @@ def test_changelog_section_of_another_tool_stays(world, monkeypatch):
     world.commit("feat: x")
     world.release("main")
     assert "- by another tool" in world.file("v2.5.0", "CHANGELOG.md")
+
+
+def test_notice_names_both_problems_and_counts_the_rest(world):
+    for at in range(12):
+        world.commit(f"Change number {at}")
+    notice = job(world).plan.notice or ""
+    assert "and 2 more" in notice
+    assert "second line" in notice
+
+
+def test_plan_counts_the_commits_since_the_last_release(world):
+    before = job(world).plan.commits
+    world.commit("feat: x")
+    world.commit("docs: y")
+    assert job(world).plan.commits == before + 2
+
+
+def test_unreadable_commit_before_the_first_release_gives_a_notice(world):
+    for repo in (world.origin, world.run):
+        repo.git("tag", "-d", "v2.4.1")
+    commit = world.commit("Fix crash on start")
+    notice = job(world).plan.notice or ""
+    assert "no release yet" in notice
+    assert commit[:7] in notice
+
+
+def test_plan_counts_no_commit_right_after_a_release(world):
+    world.commit("feat: x")
+    world.release("main")
+    assert job(world).plan.commits == 0

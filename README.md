@@ -214,7 +214,7 @@ Correct the problem, then start the workflow again, or wait for the next week.
 | The branch holds commits with messages that are not readable | Delete the branch by hand, or add a commit of a releasing type to release them. |
 | CI was cancelled | Start that CI run again, then start a run. |
 | The pull request is gone | Someone closed it during the run. Start a run to start again. |
-| Origin has no such branch | Create the LTS branch again from its last release tag, or delete its `lts/X.Y` tag to end the support. |
+| Origin has no such branch | Create the LTS branch again from its last release tag, or delete its `lts/X.Y` tag to end the support, and close its alert issue by hand. |
 | The app did not push the head commit of the pull request | Look at that commit. Then close the pull request, and delete its branch. |
 | A release has no version pull request of this app | Delete the branch that the alert names, or publish the draft by hand. |
 | A workflow did not end in time | Look at that run. Start a run after it ends. |
