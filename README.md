@@ -97,7 +97,7 @@ version_files = ["Cargo.toml", "Cargo.lock"]
 | `lts_months` | `6` | The support time of an LTS branch, in months. |
 | `summary` | `false` | Reserved for a prose summary of each release. It has no effect yet. |
 
-The `prepare` script runs in the job that holds the app token, so review a change to it like a change to a workflow.
+The `prepare` script runs as a second user, which cannot read the app token. It can change the files of the version commit, so review a change to it like a change to a workflow. It finds the tools on `PATH` that every user of the runner can read.
 The publish workflow can add files to the draft, but it must not publish the release itself.
 
 `version_files` changes the version of the package only.

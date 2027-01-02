@@ -121,6 +121,9 @@ jobs:
           persist-credentials: false
       - name: Set up cr
         uses: $/actions/setup-cr
+      # The `prepare` script of the project runs as this user, which cannot read a token.
+      - name: Make the user of the prepare script
+        run: sudo useradd --create-home crprepare
 
       # An app token expires after one hour, so each phase gets a new one, and no phase waits.
       - name: Wait for CI on the branch
@@ -150,6 +153,7 @@ jobs:
         env:
           GH_TOKEN: ${{ steps.propose-token.outputs.token }}
           COMMIT: ${{ steps.head.outputs.commit }}
+          CR_PREPARE_USER: crprepare
           CR_APP_SLUG: ${{ steps.propose-token.outputs.app-slug }}
           GIT_AUTHOR_NAME: ${{ steps.propose-token.outputs.app-slug }}[bot]
           GIT_AUTHOR_EMAIL: ${{ steps.propose-token.outputs.app-slug }}[bot]@users.noreply.github.com

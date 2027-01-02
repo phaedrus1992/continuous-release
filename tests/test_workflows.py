@@ -53,6 +53,18 @@ def test_each_phase_gets_a_new_app_token_and_each_wait_gets_none():
     ]
 
 
+def test_the_prepare_script_runs_as_a_user_that_the_job_makes_first():
+    made, used = [], []
+    for number, step in enumerate(steps("release")):
+        if "useradd --create-home crprepare" in step.get("run", ""):
+            made.append(number)
+        if "--phase propose" in step.get("run", ""):
+            assert step["env"]["CR_PREPARE_USER"] == "crprepare"
+            used.append(number)
+    assert len(made) == len(used) == 1
+    assert made < used
+
+
 def test_every_job_ends_with_an_alert_that_needs_no_app_token():
     for job in ("plan", "release"):
         last = steps(job)[-1]

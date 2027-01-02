@@ -3,12 +3,14 @@
 import os
 import re
 import subprocess
+import tempfile
 import tomllib
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
 from continuous_release.config import Config
+from continuous_release.prepare_user import PrepareUserError, command_prefix
 from continuous_release.versions import Version
 
 PREPARE_SECONDS = 600
@@ -41,34 +43,47 @@ def set_version(root: Path, config: Config, new: Version) -> None:
 def run_prepare(root: Path, script: str, env: dict[str, str]) -> None:
     """Run the script of the project in `root`, with `env` and without the token of the run."""
     kept = {name: os.environ[name] for name in ("PATH", "HOME") if name in os.environ}
-    try:
-        done = subprocess.run(
-            [str((root / script).resolve())],
-            cwd=root,
-            env=kept | env,
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            encoding="utf-8",
-            errors="replace",
-            timeout=PREPARE_SECONDS,
-            check=False,
-        )
-    except OSError as error:
-        raise VersionFileError(
-            f"Cannot run the prepare script {script}: {error.strerror}. "
-            "Make it executable, and start it with a `#!` line"
-        ) from error
-    except subprocess.TimeoutExpired as error:
-        raise VersionFileError(
-            f"The prepare script {script} did not end in {PREPARE_SECONDS} seconds. Make it faster"
-        ) from error
+    # A file holds the output, so a process that the script leaves behind cannot stop the run.
+    with tempfile.TemporaryFile("w+", encoding="utf-8", errors="replace") as output:
+        try:
+            with command_prefix(root, env, PREPARE_SECONDS) as prefix:
+                done = subprocess.run(
+                    [*prefix, str((root / script).resolve())],
+                    cwd=root,
+                    env=kept | env,
+                    stdin=subprocess.DEVNULL,
+                    stdout=output,
+                    stderr=subprocess.STDOUT,
+                    # With a prefix, `timeout` in it ends the script first.
+                    timeout=PREPARE_SECONDS + (60 if prefix else 0),
+                    check=False,
+                )
+        except PrepareUserError as error:
+            raise VersionFileError(str(error)) from error
+        except OSError as error:
+            raise VersionFileError(
+                f"Cannot run the prepare script {script}: {error.strerror}. "
+                "Make it executable, and start it with a `#!` line"
+            ) from error
+        except subprocess.TimeoutExpired as error:
+            raise _too_slow(script) from error
+        output.seek(0)
+        text = output.read()
+    # `timeout` ends with 124, or with 137 when the script did not stop at the first signal.
+    if prefix and done.returncode in (124, 137):
+        raise _too_slow(script)
     if done.returncode != 0:
         raise VersionFileError(
             f"The prepare script {script} failed with status {done.returncode}. "
-            f"Correct it. Its output:\n{done.stdout.strip()}"
+            f"Correct it. Its output:\n{text.strip()}"
         )
-    print(done.stdout, end="")
+    print(text, end="")
+
+
+def _too_slow(script: str) -> VersionFileError:
+    return VersionFileError(
+        f"The prepare script {script} did not end in {PREPARE_SECONDS} seconds. Make it faster"
+    )
 
 
 def _changed(root: Path, name: str, new: Version) -> str:
