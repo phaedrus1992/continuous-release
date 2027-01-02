@@ -43,7 +43,7 @@ def test_script_runs_as_the_other_user_with_a_clean_environment(tree, monkeypatc
     script = calls(tree)[0]
     assert script.startswith(f"-n -u crprepare env -i PATH={os.environ['PATH']} HOME=")
     assert " NEW_VERSION=2.5.0 " in script
-    assert f" GIT_CONFIG_VALUE_0={tree} timeout --kill-after=10 600 " in script
+    assert " NEW_VERSION=2.5.0 timeout --kill-after=10 600 " in script
     assert script.endswith(f" {tree.resolve() / 'p.sh'}")
     assert "secret" not in script
 

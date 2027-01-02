@@ -33,7 +33,7 @@ def command_prefix(root: Path, env: dict[str, str], seconds: int) -> Generator[l
     _open_to_others(root)
     with tempfile.TemporaryDirectory(prefix="continuous-release-home-") as home:
         Path(home).chmod(0o777)
-        pairs = {"PATH": os.environ["PATH"], "HOME": home} | env | _trust(root)
+        pairs = {"PATH": os.environ["PATH"], "HOME": home} | env
         try:
             # `timeout` runs as the second user, because this process cannot signal `sudo`.
             yield [
@@ -43,15 +43,6 @@ def command_prefix(root: Path, env: dict[str, str], seconds: int) -> Generator[l
             ]
         finally:
             _take_back(user, [str(root), home])
-
-
-def _trust(root: Path) -> dict[str, str]:
-    """Let `git` of the second user read the worktree that another user owns."""
-    return {
-        "GIT_CONFIG_COUNT": "1",
-        "GIT_CONFIG_KEY_0": "safe.directory",
-        "GIT_CONFIG_VALUE_0": str(root),
-    }
 
 
 def _open_to_others(root: Path) -> None:
