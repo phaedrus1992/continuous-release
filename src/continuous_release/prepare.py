@@ -123,8 +123,7 @@ def load_patch(root: Path, patch: Path) -> None:
 
 def apply_patch(root: Path, prepared: Path | None, head: str, version: Version) -> None:
     """Apply the patch of the prepare job to `root`, which is a clean checkout of `head`."""
-    meta = _read_meta(prepared, version)
-    assert prepared is not None
+    folder, meta = _read_meta(prepared, version)
     if meta.get("head") != head or meta.get("version") != str(version):
         raise PrepareError(
             f"Cannot release {version}: the patch of the prepare job is for {meta.get('version')} "
@@ -132,8 +131,17 @@ def apply_patch(root: Path, prepared: Path | None, head: str, version: Version) 
             "changed between the two jobs. Start a new run. A re-run of the failed jobs uses the "
             "same patch"
         )
+    patch = folder / _PATCH
+    if not patch.is_file():
+        raise PrepareError(
+            f"Cannot release {version}: {_PATCH} is missing from the patch of the prepare job. "
+            "Start a new run"
+        )
+    # The branch can hold the files already, after a version that got no release.
+    if not patch.stat().st_size:
+        return
     try:
-        load_patch(root, prepared / _PATCH)
+        load_patch(root, patch)
     except CommandError as error:
         raise PrepareError(
             f"Cannot release {version}: the patch of the prepare job does not apply to {head}. "
@@ -141,7 +149,7 @@ def apply_patch(root: Path, prepared: Path | None, head: str, version: Version) 
         ) from error
 
 
-def _read_meta(prepared: Path | None, version: Version) -> dict[str, object]:
+def _read_meta(prepared: Path | None, version: Version) -> tuple[Path, dict[str, object]]:
     problem = "this run has no patch from `cr prepare`"
     if prepared is not None and (prepared / _META).is_file():
         try:
@@ -149,8 +157,9 @@ def _read_meta(prepared: Path | None, version: Version) -> dict[str, object]:
         except ValueError as error:
             meta, problem = None, f"its patch cannot be read ({error})"
         if isinstance(meta, dict):
-            return meta
+            return prepared, meta
     raise PrepareError(
         f"Cannot release {version}: the project has a prepare script, and {problem}. Look at the "
-        "prepare job of this run. When it passed, the branch changed after it: start a new run"
+        "prepare job of this run. When it passed, the branch or its plan changed after it: start "
+        "a new run"
     )

@@ -249,7 +249,8 @@ def _fail(branch: str, forge: Forge, error: Exception) -> int:
 
 
 def _prepare(args: argparse.Namespace) -> int:
-    # The job of this command has no token, so it reads the refs that its checkout fetched.
+    # The job of this command has no app token, and its checkout keeps no credential. The
+    # command reads the refs that the checkout fetched.
     repo = Path.cwd()
     config = load_config(repo)
     if is_over(repo, config, args.branch, _today()):

@@ -461,7 +461,8 @@ def _version_commit(job: Job, root: Path, version: Version, changes: str) -> str
     else:
         # The patch holds the changelog and the version files, as the prepare job built them.
         apply_patch(root, job.prepared, _planned_head(job), version)
-        drop_sections(root, _abandoned_versions(job))
+        # The patch already holds the section of `version`, also after an abandoned try.
+        drop_sections(root, [old for old in _abandoned_versions(job) if old != version])
         check_section(root, version)
     git(root, "add", "--all")
     message = version_subject(version)

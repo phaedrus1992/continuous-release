@@ -178,3 +178,40 @@ def test_no_script_and_no_version_write_nothing(world, tmp_path):
     world.config = replace(world.config, prepare="prepare.sh")
     write(world, tmp_path / "out")
     assert not (tmp_path / "out").exists()
+
+
+def test_abandoned_version_is_released_again_under_the_same_number(world, tmp_path):
+    add_script(world, "echo a >chart.txt")
+    write(world, tmp_path / "out")
+    release.propose(job(world, tmp_path / "out"))
+    merge_by_hand(world, "failure")
+    world.commit("fix: repair")
+    assert world.release("main") == V("2.5.0")
+    changelog = world.file("v2.5.0", "CHANGELOG.md")
+    assert changelog.count("## [2.5.0]") == 1
+
+
+def test_repair_that_changes_no_file_gives_an_empty_patch_that_releases(world, tmp_path):
+    add_script(world, "true")
+    write(world, tmp_path / "out")
+    release.propose(job(world, tmp_path / "out"))
+    merge_by_hand(world, "failure")
+    world.commit("ci: repair")
+    write(world, tmp_path / "again")
+    assert (tmp_path / "again" / "prepare.patch").stat().st_size == 0
+    assert world.release("main") == V("2.5.0")
+
+
+def test_patch_file_that_is_missing_is_said(world, tmp_path):
+    add_script(world, "true")
+    write(world, tmp_path / "out")
+    (tmp_path / "out" / "prepare.patch").unlink()
+    with pytest.raises(PrepareError, match=r"prepare\.patch is missing"):
+        release.propose(job(world, tmp_path / "out"))
+
+
+def test_branch_that_origin_does_not_have_is_refused(world, tmp_path):
+    add_script(world, "true")
+    plan = replace(plan_of(world), head=None, branch="release/9.9.x")
+    with pytest.raises(PrepareError, match="origin has no branch"):
+        prepare.write_patch(world.run.path, world.config, plan, tmp_path / "out")

@@ -75,6 +75,18 @@ def test_the_release_job_uses_the_patch_of_the_prepare_job():
     assert upload == "${{ steps.patch.outputs.name }}"
 
 
+def test_a_failed_prepare_job_does_not_stop_the_release_of_other_branches():
+    condition = load("release.yml")["jobs"]["release"]["if"]
+    assert "!cancelled()" in condition
+    assert "needs.plan.result == 'success'" in condition
+    assert "needs.prepare.result" not in condition
+
+
+def test_a_download_that_fails_fails_the_release_job():
+    (download,) = [step for step in steps("release") if "download-artifact" in step.get("uses", "")]
+    assert "continue-on-error" not in download
+
+
 def test_alert_job_names_the_branch_of_a_failed_prepare_job(alert_job):
     (call,) = alert_job([failed("Release / Prepare release/2.4.x")], [])
     assert "Release of release/2.4.x failed" in call
