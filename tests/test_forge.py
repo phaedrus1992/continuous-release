@@ -437,6 +437,7 @@ RUNS = st.lists(
         {
             "event": st.sampled_from(["push", "pull_request", "workflow_dispatch"]),
             "head_branch": st.sampled_from(["main", "other"]),
+            "repo": st.sampled_from(["o/r", "fork/r"]),
             "status": st.sampled_from(["completed", "in_progress"]),
             "conclusion": st.sampled_from(["success", "failure", "cancelled", "skipped"]),
         }
@@ -448,7 +449,8 @@ RUNS = st.lists(
 def _model(runs):
     newest = {}
     for run in runs:
-        if run["head_branch"] == "main" and run["conclusion"] != "skipped":
+        ours = run["repo"] == "o/r" and run["head_branch"] == "main"
+        if ours and run["conclusion"] != "skipped":
             newest["pull_request" if run["event"] == "pull_request" else "push"] = run
     if not newest:
         return "none"
@@ -464,7 +466,11 @@ def _model(runs):
 def test_run_result_follows_the_model(runs):
     # The list order is the order of creation, and GitHub can return it in any order.
     items = [
-        run | {"created_at": f"2026-01-01T00:00:{at:02}Z", "head_repository": {"full_name": "o/r"}}
+        run
+        | {
+            "created_at": f"2026-01-01T00:00:{at:02}Z",
+            "head_repository": {"full_name": run["repo"]},
+        }
         for at, run in enumerate(runs)
     ]
     pages = [{"workflow_runs": items[::-1]}]
@@ -473,3 +479,4 @@ def test_run_result_follows_the_model(runs):
         fake.on("api", out=pages)
         patch.setattr(subprocess, "run", fake)
         assert GhForge("o/r").run_result("ci.yml", SHA, "main") == _model(runs)
+        assert f"head_sha={SHA}" in fake.calls[0]
