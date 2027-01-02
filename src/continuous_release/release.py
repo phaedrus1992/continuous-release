@@ -25,7 +25,14 @@ from continuous_release.forge import (
 )
 from continuous_release.history import last_release
 from continuous_release.plan import BranchPlan, Cut
-from continuous_release.prepare import CHANGELOG, apply_patch, worktree, write_version_files
+from continuous_release.prepare import (
+    CHANGELOG,
+    apply_patch,
+    check_section,
+    drop_sections,
+    worktree,
+    write_version_files,
+)
 from continuous_release.survey import has_unfinished_release, unreadable_commits, untagged_versions
 from continuous_release.versions import Version
 
@@ -449,9 +456,13 @@ def _open_version_pr(job: Job, version: Version) -> None:
 
 
 def _version_commit(job: Job, root: Path, version: Version, changes: str) -> str:
-    write_version_files(root, job.config, version, changes, _abandoned_versions(job))
-    if job.config.prepare is not None:
+    if job.config.prepare is None:
+        write_version_files(root, job.config, version, changes, _abandoned_versions(job))
+    else:
+        # The patch holds the changelog and the version files, as the prepare job built them.
         apply_patch(root, job.prepared, _planned_head(job), version)
+        drop_sections(root, _abandoned_versions(job))
+        check_section(root, version)
     git(root, "add", "--all")
     message = version_subject(version)
     git(root, "commit", "--quiet", "--allow-empty", "-m", message, env=remote.git_env())

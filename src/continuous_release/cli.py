@@ -252,9 +252,12 @@ def _prepare(args: argparse.Namespace) -> int:
     # The job of this command has no token, so it reads the refs that its checkout fetched.
     repo = Path.cwd()
     config = load_config(repo)
-    if config.prepare is not None and not is_over(repo, config, args.branch, _today()):
+    if is_over(repo, config, args.branch, _today()):
+        skipped = "the support of the branch is over"
+    else:
         plan = plan_branch(repo, config, Request(args.branch, args.version), _today())
-        prepare.write_patch(repo, config, plan, args.out)
+        skipped = prepare.write_patch(repo, config, plan, args.out)
+    print(f"{args.branch}: " + (f"no patch, because {skipped}" if skipped else "patch written"))
     return 0
 
 

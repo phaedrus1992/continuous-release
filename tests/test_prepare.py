@@ -4,10 +4,18 @@ import json
 from dataclasses import replace
 
 import pytest
+from conftest import Repo
+from hypothesis import given, settings
+from hypothesis import strategies as st
+from test_release import merge_by_hand
 
 from continuous_release import prepare, release
+from continuous_release.commands import git
 from continuous_release.prepare import PrepareError
 from continuous_release.survey import Request, plan_branch
+from continuous_release.versions import Version
+
+V = Version.parse
 
 
 def add_script(world, body):
@@ -37,14 +45,14 @@ def write(world, out):
     prepare.write_patch(world.run.path, world.config, plan_of(world), out)
 
 
-def test_patch_holds_only_the_changes_of_the_script(world, tmp_path):
+def test_patch_holds_the_version_commit_and_the_changes_of_the_script(world, tmp_path):
     add_script(world, 'echo "$OLD_VERSION to $NEW_VERSION" >chart.txt')
     write(world, tmp_path / "out")
     patch = (tmp_path / "out" / "prepare.patch").read_text()
     assert "chart.txt" in patch
     assert "2.4.1 to 2.5.0" in patch
-    assert "CHANGELOG.md" not in patch
-    assert "b/VERSION" not in patch
+    assert "## [2.5.0]" in patch
+    assert "b/VERSION" in patch
     meta = json.loads((tmp_path / "out" / "prepare.json").read_text())
     assert meta == {"head": world.head("main"), "version": "2.5.0"}
 
@@ -78,7 +86,7 @@ def test_patch_of_an_older_head_is_refused(world, tmp_path):
     add_script(world, "echo a >chart.txt")
     write(world, tmp_path / "out")
     world.commit("fix: a later change")
-    with pytest.raises(PrepareError, match="moved"):
+    with pytest.raises(PrepareError, match="changed between"):
         release.propose(job(world, tmp_path / "out"))
 
 
@@ -91,12 +99,75 @@ def test_patch_for_another_version_is_refused(world, tmp_path):
         release.propose(job(world, tmp_path / "out"))
 
 
-def test_script_that_changes_nothing_gives_an_empty_patch(world, tmp_path):
+def test_file_that_gitignore_names_stays_in_the_version_commit(world, tmp_path):
+    (world.dev.path / ".gitignore").write_text("*.gen\n")
+    add_script(world, "echo a >chart.gen\ngit add -f chart.gen")
+    write(world, tmp_path / "out")
+    release.propose(job(world, tmp_path / "out"))
+    assert world.file(world.head("continuous-release/main"), "chart.gen") == "a"
+
+
+def test_script_that_edits_the_changelog_keeps_its_edit(world, tmp_path):
+    add_script(world, "echo '<!-- checked -->' >>CHANGELOG.md")
+    world.release("main")
+    assert "<!-- checked -->" in world.file("v2.5.0", "CHANGELOG.md")
+
+
+def test_section_of_an_abandoned_version_is_dropped_after_the_patch(world, tmp_path):
+    add_script(world, "echo a >chart.txt")
+    write(world, tmp_path / "out")
+    release.propose(job(world, tmp_path / "out"))
+    merge_by_hand(world, "failure")
+    world.commit("feat!: y")
+    assert world.release("main") == V("3.0.0")
+    changelog = world.file("v3.0.0", "CHANGELOG.md")
+    assert changelog.count("## [") == 1 and "## [3.0.0]" in changelog
+
+
+def test_patch_that_cannot_be_read_is_refused(world, tmp_path):
     add_script(world, "true")
     write(world, tmp_path / "out")
-    assert (tmp_path / "out" / "prepare.patch").read_bytes() == b""
-    release.propose(job(world, tmp_path / "out"))
-    assert "continuous-release/main" in world.branches()
+    (tmp_path / "out" / "prepare.json").write_text("not json")
+    with pytest.raises(PrepareError, match="cannot be read"):
+        release.propose(job(world, tmp_path / "out"))
+
+
+def test_patch_that_does_not_apply_is_refused_with_context(world, tmp_path):
+    add_script(world, "true")
+    write(world, tmp_path / "out")
+    (tmp_path / "out" / "prepare.patch").write_text("not a patch\n")
+    with pytest.raises(PrepareError, match="does not apply"):
+        release.propose(job(world, tmp_path / "out"))
+
+
+FILES = st.sampled_from(["a", "dir/b", "dir/c.bin", "new", "deep/er/d"])
+EDITS = st.dictionaries(FILES, st.one_of(st.none(), st.binary(max_size=40)), max_size=4)
+
+
+@settings(max_examples=15)
+@given(edits=EDITS)
+def test_any_edit_of_the_files_comes_through_the_patch(tmp_path_factory, edits):
+    folder = tmp_path_factory.mktemp("round")
+    source = Repo(folder / "source")
+    for name in ("a", "dir/b", "dir/c.bin"):
+        (source.path / name).parent.mkdir(parents=True, exist_ok=True)
+        (source.path / name).write_bytes(b"one\r\ntwo")
+    source.git("add", "-A")
+    source.git("commit", "-q", "-m", "feat: base")
+    base = source.git("rev-parse", "HEAD")
+    source.git("worktree", "add", "-q", "--detach", str(folder / "target"), base)
+    for name, content in edits.items():
+        path = source.path / name
+        if content is None:
+            path.unlink(missing_ok=True)
+        else:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(content)
+    source.git("add", "-A")
+    prepare.save_patch(source.path, base, folder / "patch")
+    if (folder / "patch").stat().st_size:
+        prepare.load_patch(folder / "target", folder / "patch")
+    assert git(folder / "target", "write-tree") == source.git("write-tree")
 
 
 def test_no_script_and_no_version_write_nothing(world, tmp_path):
