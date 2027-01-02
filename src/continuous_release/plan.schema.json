@@ -64,7 +64,7 @@
           ]
         },
         "commits": {
-          "description": "The count of commits since the last release.",
+          "description": "The count of commits since the last release, without merge commits.",
           "type": "integer",
           "minimum": 0
         },

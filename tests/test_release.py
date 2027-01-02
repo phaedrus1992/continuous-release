@@ -747,3 +747,9 @@ def test_unreadable_commit_before_the_first_release_gives_a_notice(world):
     notice = job(world).plan.notice or ""
     assert "no release yet" in notice
     assert commit[:7] in notice
+
+
+def test_plan_counts_no_commit_right_after_a_release(world):
+    world.commit("feat: x")
+    world.release("main")
+    assert job(world).plan.commits == 0

@@ -86,7 +86,7 @@ def plan_branch(repo: Path, config: Config, request: Request, today: date) -> Br
     if unread:
         notices = [plan.notice, _unread_notice([commit for commit, _ in unread])]
         plan = replace(plan, notice=". ".join(text for text in notices if text))
-    commits = int(git(repo, "rev-list", "--count", span))
+    commits = int(git(repo, "rev-list", "--count", "--no-merges", span))
     return replace(plan, head=head, commits=commits)
 
 

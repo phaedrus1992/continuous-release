@@ -57,7 +57,7 @@ The JSON is one object with the list `plans`, one item for each branch:
     starts from), and `reason` (quarter or major)
   ends: true when the support of the LTS branch is over
   end: the first day with no support, such as 2027-02-28, or null for main
-  commits: the count of commits since the last release
+  commits: the count of commits since the last release, without merge commits
   refused: the reason that the run cannot release this branch, or null
   notice: a message that is not a failure, or null
   unfinished: true when an earlier run stopped, or when its alert is still open
