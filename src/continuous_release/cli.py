@@ -188,6 +188,11 @@ def _plan(args: argparse.Namespace) -> int:
         except ERRORS as error:
             # The release job of this branch raises the alert, and the other branches release.
             plans.append(BranchPlan(branch, None, None, refused=str(error)))
+    for plan in plans:
+        if plan.notice:
+            # Escape an annotation's data so a notice cannot start another command.
+            warning = plan.notice.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+            print(f"::warning::{warning}", file=sys.stderr)
     if args.json:
         print(to_json(plans))
         return 0
