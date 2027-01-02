@@ -66,7 +66,7 @@ def test_the_waits_end_before_the_job_does():
 
 def test_no_script_holds_an_expression():
     files = [*WORKFLOWS.glob("*.yml"), *ROOT.glob("actions/*/action.yml")]
-    assert len(files) == 5
+    assert len(files) == 6
     for path in files:
         data = yaml.safe_load(path.read_text())
         jobs = data.get("jobs", {"action": data.get("runs", {})})
@@ -124,6 +124,9 @@ case "$1 $2" in
   "api --paginate")
     jq -r "${@: -1}" jobs.json
     ;;
+  "run list")
+    cat newest
+    ;;
   "issue list")
     cat issues.json
     ;;
@@ -144,7 +147,8 @@ def alert_job(tmp_path, monkeypatch):
     monkeypatch.setenv("GITHUB_REPOSITORY", "owner/repo")
     monkeypatch.setenv("GITHUB_RUN_ID", "42")
 
-    def run(jobs, issues, broken="nothing"):
+    def run(jobs, issues, broken="nothing", newest="42"):
+        (tmp_path / "newest").write_text(newest)
         (tmp_path / "jobs.json").write_text(json.dumps({"jobs": jobs}))
         (tmp_path / "issues.json").write_text(json.dumps(issues))
         env = os.environ | {
@@ -192,6 +196,21 @@ def test_alert_job_opens_an_issue_for_each_failed_branch(alert_job):
     assert "Release of main failed" in calls[0]
     assert "Release of release/2.10.x failed" in calls[1]
     assert all("https://github.com/owner/repo/actions/runs/42" in call for call in calls)
+
+
+def test_alert_job_says_nothing_about_a_job_that_a_newer_run_replaced(alert_job):
+    jobs = [failed("Release / Release main", "cancelled")]
+    assert alert_job(jobs, [], newest="43") == []
+
+
+@pytest.mark.parametrize("conclusion", ["failure", "timed_out"])
+def test_alert_job_still_reports_a_failure_next_to_a_newer_run(alert_job, conclusion):
+    jobs = [
+        failed("Release / Release main", "cancelled"),
+        failed("Release / Release release/2.4.x", conclusion),
+    ]
+    (call,) = alert_job(jobs, [], newest="43")
+    assert "Release of release/2.4.x failed" in call
 
 
 def test_alert_job_uses_main_for_a_failed_plan(alert_job):

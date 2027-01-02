@@ -59,20 +59,8 @@ jobs:
           fetch-depth: 0
           path: project
           persist-credentials: false
-      - name: Check out continuous-release
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          repository: ${{ job.workflow_repository }}
-          ref: ${{ job.workflow_sha }}
-          path: tool
-          persist-credentials: false
-      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
-        with:
-          version: 0.14.0
-          enable-cache: false
-          ignore-empty-workdir: true
-      - name: Install cr
-        run: uv sync --directory tool --locked --no-dev
+      - name: Set up cr
+        uses: $/actions/setup-cr
 
       - name: Plan the releases
         id: plan
@@ -131,20 +119,8 @@ jobs:
           fetch-depth: 0
           path: project
           persist-credentials: false
-      - name: Check out continuous-release
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          repository: ${{ job.workflow_repository }}
-          ref: ${{ job.workflow_sha }}
-          path: tool
-          persist-credentials: false
-      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
-        with:
-          version: 0.14.0
-          enable-cache: false
-          ignore-empty-workdir: true
-      - name: Install cr
-        run: uv sync --directory tool --locked --no-dev
+      - name: Set up cr
+        uses: $/actions/setup-cr
 
       # An app token expires after one hour, so each phase gets a new one, and no phase waits.
       - name: Wait for CI on the branch
@@ -276,12 +252,24 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
+          WORKFLOW: ${{ github.workflow }}
         run: |
           run="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
           jobs="repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs"
           gh api --paginate "$jobs?per_page=100" --jq '.jobs[]
             | select(.conclusion | IN("failure", "cancelled", "timed_out", "startup_failure"))
-            | .name' >"$RUNNER_TEMP/failed"
+            | "\(.conclusion) \(.name)"' >"$RUNNER_TEMP/conclusions"
+          # A newer run cancels a job that still waits, and that run raises its own alert.
+          # An alert is better than silence when the list of runs cannot be read.
+          newest=$(gh run list --workflow "$WORKFLOW" --limit 1 --json databaseId \
+            --jq '.[0].databaseId') || newest=$GITHUB_RUN_ID
+          awk -v replaced="$([[ "$newest" == "$GITHUB_RUN_ID" ]] || echo 1)" \
+            'replaced != 1 || $1 != "cancelled" { sub(/^[^ ]+ /, ""); print }' \
+            "$RUNNER_TEMP/conclusions" >"$RUNNER_TEMP/failed"
+          if [[ -s "$RUNNER_TEMP/conclusions" && ! -s "$RUNNER_TEMP/failed" ]]; then
+            echo "A newer run replaced each cancelled job, so no alert is due."
+            exit 0
+          fi
           # A failure of the plan job has no branch, and the next good run of main clears it.
           sed -nE -e 's#^(.* / )?Plan$#main#p' \
             -e 's#^(.* / )?Release (main|release/[0-9]+\.[0-9]+\.x)$#\2#p' \

@@ -1,0 +1,25 @@
+name: Set up cr
+description: >-
+  Installs `cr` from the commit of this repo that the workflow runs, and links that commit to
+  `tool/` in the workspace.
+inputs:
+  extra:
+    description: A dependency extra of the tool to install, such as summary
+    default: ""
+runs:
+  using: composite
+  steps:
+    - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      with:
+        version: 0.14.0
+        enable-cache: false
+        ignore-empty-workdir: true
+    - name: Install cr
+      shell: bash
+      env:
+        ACTION: ${{ github.action_path }}
+        EXTRA: ${{ inputs.extra }}
+      run: |
+        root=$(cd "$ACTION/../.." && pwd)
+        uv sync --directory "$root" --locked --no-dev ${EXTRA:+--extra "$EXTRA"}
+        ln -s "$root" "$GITHUB_WORKSPACE/tool"
