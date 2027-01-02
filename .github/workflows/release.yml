@@ -258,14 +258,29 @@ jobs:
           jobs="repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs"
           gh api --paginate "$jobs?per_page=100" --jq '.jobs[]
             | select(.conclusion | IN("failure", "cancelled", "timed_out", "startup_failure"))
-            | "\(.conclusion) \(.name)"' >"$RUNNER_TEMP/conclusions"
-          # A newer run cancels a job that still waits, and that run raises its own alert.
-          # An alert is better than silence when the list of runs cannot be read.
-          newest=$(gh run list --workflow "$WORKFLOW" --limit 1 --json databaseId \
-            --jq '.[0].databaseId') || newest=$GITHUB_RUN_ID
-          awk -v replaced="$([[ "$newest" == "$GITHUB_RUN_ID" ]] || echo 1)" \
-            'replaced != 1 || $1 != "cancelled" { sub(/^[^ ]+ /, ""); print }' \
-            "$RUNNER_TEMP/conclusions" >"$RUNNER_TEMP/failed"
+            | "\(.conclusion) \(.steps // [] | length) \(.name)"' >"$RUNNER_TEMP/conclusions"
+          # A newer run takes the place of a job that still waits, and raises its own alert.
+          # A job that ran, such as one at its time limit, was not replaced. A re-run of an
+          # older run that replaces a job is not seen, and gives an alert too many.
+          : >"$RUNNER_TEMP/newer"
+          if grep -q '^cancelled 0 ' "$RUNNER_TEMP/conclusions"; then
+            if runs=$(gh run list --workflow "$WORKFLOW" --limit 20 --json databaseId \
+              --jq '.[].databaseId'); then
+              for id in $runs; do
+                if ((id > GITHUB_RUN_ID)); then
+                  gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$id/jobs?per_page=100" \
+                    --jq '.jobs[].name' >>"$RUNNER_TEMP/newer" ||
+                    echo "::warning::Cannot read the jobs of run $id, so its alerts stay"
+                fi
+              done
+            else
+              echo "::warning::Cannot list the runs, so each cancelled job gets an alert"
+            fi
+          fi
+          awk 'FILENAME == ARGV[1] { newer[$0]; next }
+            { never = $1 == "cancelled" && $2 == 0; sub(/^[^ ]+ [^ ]+ /, "") }
+            !(never && $0 in newer)' \
+            "$RUNNER_TEMP/newer" "$RUNNER_TEMP/conclusions" >"$RUNNER_TEMP/failed"
           if [[ -s "$RUNNER_TEMP/conclusions" && ! -s "$RUNNER_TEMP/failed" ]]; then
             echo "A newer run replaced each cancelled job, so no alert is due."
             exit 0

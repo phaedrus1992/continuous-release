@@ -122,10 +122,13 @@ FAKE_GH = """#!/bin/bash
 echo "$*" >>calls
 case "$1 $2" in
   "api --paginate")
-    jq -r "${@: -1}" jobs.json
+    file=jobs.json
+    [[ "$3" == */runs/42/* ]] || file=newer-jobs.json
+    jq -r "${@: -1}" "$file"
     ;;
   "run list")
-    cat newest
+    [[ -e broken-list ]] && exit 1
+    jq -r "${@: -1}" runs.json
     ;;
   "issue list")
     cat issues.json
@@ -147,8 +150,10 @@ def alert_job(tmp_path, monkeypatch):
     monkeypatch.setenv("GITHUB_REPOSITORY", "owner/repo")
     monkeypatch.setenv("GITHUB_RUN_ID", "42")
 
-    def run(jobs, issues, broken="nothing", newest="42"):
-        (tmp_path / "newest").write_text(newest)
+    def run(jobs, issues, broken="nothing", runs=(42,), newer=()):
+        listed = [{"databaseId": number} for number in runs]
+        (tmp_path / "runs.json").write_text(json.dumps(listed))
+        (tmp_path / "newer-jobs.json").write_text(json.dumps({"jobs": list(newer)}))
         (tmp_path / "jobs.json").write_text(json.dumps({"jobs": jobs}))
         (tmp_path / "issues.json").write_text(json.dumps(issues))
         env = os.environ | {
@@ -168,8 +173,8 @@ def alert_job(tmp_path, monkeypatch):
     return run
 
 
-def failed(name, conclusion="failure"):
-    return {"name": name, "conclusion": conclusion}
+def failed(name, conclusion="failure", steps=1):
+    return {"name": name, "conclusion": conclusion, "steps": [{}] * steps}
 
 
 def issue(branch, body, *comments):
@@ -199,18 +204,32 @@ def test_alert_job_opens_an_issue_for_each_failed_branch(alert_job):
 
 
 def test_alert_job_says_nothing_about_a_job_that_a_newer_run_replaced(alert_job):
-    jobs = [failed("Release / Release main", "cancelled")]
-    assert alert_job(jobs, [], newest="43") == []
+    name = "Release / Release main"
+    jobs = [failed(name, "cancelled", steps=0)]
+    assert alert_job(jobs, [], runs=(43, 42), newer=[failed(name, "success")]) == []
 
 
-@pytest.mark.parametrize("conclusion", ["failure", "timed_out"])
-def test_alert_job_still_reports_a_failure_next_to_a_newer_run(alert_job, conclusion):
-    jobs = [
-        failed("Release / Release main", "cancelled"),
-        failed("Release / Release release/2.4.x", conclusion),
-    ]
-    (call,) = alert_job(jobs, [], newest="43")
-    assert "Release of release/2.4.x failed" in call
+@pytest.mark.parametrize(
+    ("steps", "runs", "newer"),
+    [
+        (3, (43, 42), "Release / Release main"),
+        (0, (43, 42), "Release / Release release/2.4.x"),
+        (0, (43, 42), "Release / Release ${{ matrix.branch }}"),
+        (0, (42, 41), "Release / Release main"),
+        (0, (), "Release / Release main"),
+    ],
+    ids=["it ran", "another branch", "dry run", "only older runs", "no run listed"],
+)
+def test_alert_job_reports_a_cancelled_job_that_no_run_replaced(alert_job, steps, runs, newer):
+    jobs = [failed("Release / Release main", "cancelled", steps=steps)]
+    (call,) = alert_job(jobs, [], runs=runs, newer=[failed(newer, "success")])
+    assert "Release of main failed" in call
+
+
+def test_alert_job_reports_a_cancelled_job_when_it_cannot_list_the_runs(alert_job, tmp_path):
+    (tmp_path / "broken-list").touch()
+    (call,) = alert_job([failed("Release / Release main", "cancelled", steps=0)], [])
+    assert "Release of main failed" in call
 
 
 def test_alert_job_uses_main_for_a_failed_plan(alert_job):
