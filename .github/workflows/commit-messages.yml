@@ -25,20 +25,8 @@ jobs:
           fetch-depth: 0
           path: project
           persist-credentials: false
-      - name: Check out continuous-release
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          repository: ${{ job.workflow_repository }}
-          ref: ${{ job.workflow_sha }}
-          path: tool
-          persist-credentials: false
-      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
-        with:
-          version: 0.14.0
-          enable-cache: false
-          ignore-empty-workdir: true
-      - name: Install cr
-        run: uv sync --directory tool --locked --no-dev
+      - name: Set up cr
+        uses: $/actions/setup-cr
       - name: Check each commit message
         working-directory: project
         env:
