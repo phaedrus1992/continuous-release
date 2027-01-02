@@ -9,6 +9,8 @@ from pathlib import Path
 
 import pytest
 import yaml
+from hypothesis import given, settings
+from hypothesis import strategies as st
 
 from continuous_release.cli import WAITS
 from continuous_release.config import load_config
@@ -125,6 +127,7 @@ case "$1 $2" in
     file=jobs.json
     [[ "$3" == */runs/42/* ]] || file=newer-jobs.json
     jq -r "${@: -1}" "$file"
+    if [[ $file == newer-jobs.json && -e broken-jobs ]]; then exit 1; fi
     ;;
   "run list")
     [[ -e broken-list ]] && exit 1
@@ -230,6 +233,86 @@ def test_alert_job_reports_a_cancelled_job_when_it_cannot_list_the_runs(alert_jo
     (tmp_path / "broken-list").touch()
     (call,) = alert_job([failed("Release / Release main", "cancelled", steps=0)], [])
     assert "Release of main failed" in call
+
+
+def test_alert_job_reports_a_cancelled_plan_job_that_a_newer_run_also_holds(alert_job):
+    jobs = [failed("Release / Plan", "cancelled", steps=0)]
+    (call,) = alert_job(jobs, [], runs=(43, 42), newer=[failed("Release / Plan", "success")])
+    assert "Release of main failed" in call
+
+
+def test_alert_job_reports_a_cancelled_job_that_the_newer_run_skipped(alert_job):
+    name = "Release / Release main"
+    jobs = [failed(name, "cancelled", steps=0)]
+    (call,) = alert_job(jobs, [], runs=(43, 42), newer=[failed(name, "skipped", steps=0)])
+    assert "Release of main failed" in call
+
+
+def test_alert_job_ignores_the_names_of_a_run_that_it_cannot_read_fully(alert_job, tmp_path):
+    (tmp_path / "broken-jobs").touch()
+    name = "Release / Release main"
+    jobs = [failed(name, "cancelled", steps=0)]
+    (call,) = alert_job(jobs, [], runs=(43, 42), newer=[failed(name, "success")])
+    assert "Release of main failed" in call
+
+
+RELEASE_JOBS = [
+    "Release / Release main",
+    "Release release/2.4.x",
+    "Release / Release release/3.0.x",
+]
+JOB_NAMES = st.sampled_from([*RELEASE_JOBS, "Release / Plan", "Release / Alert"])
+
+
+@settings(max_examples=30, deadline=None)
+@given(
+    jobs=st.lists(
+        st.tuples(
+            st.sampled_from(["failure", "cancelled", "timed_out"]), st.integers(0, 2), JOB_NAMES
+        )
+    ),
+    newer=st.sets(JOB_NAMES),
+)
+def test_the_filter_drops_only_a_release_job_that_never_started_and_has_a_newer_one(
+    tmp_path_factory, jobs, newer
+):
+    folder = tmp_path_factory.mktemp("filter")
+    (folder / "newer").write_text("".join(f"{name}\n" for name in sorted(newer)))
+    (folder / "conclusions").write_text("".join(f"{c} {s} {n}\n" for c, s, n in jobs))
+    found = re.search(r"awk '(.*?)' \\\n", steps("alert")[0]["run"], re.DOTALL)
+    assert found is not None
+    files = [str(folder / "newer"), str(folder / "conclusions")]
+    command = ["awk", found.group(1), *files]
+    done = subprocess.run(command, capture_output=True, text=True, check=True)
+    assert done.stdout.splitlines() == [
+        name
+        for conclusion, started, name in jobs
+        if not (conclusion == "cancelled" and not started and name in newer & set(RELEASE_JOBS))
+    ]
+
+
+def test_setup_action_installs_cr_from_its_own_repo_and_links_it(tmp_path):
+    repo, workspace = tmp_path / "repo", tmp_path / "workspace"
+    (repo / "actions" / "setup-cr").mkdir(parents=True)
+    workspace.mkdir()
+    uv = tmp_path / "bin" / "uv"
+    uv.parent.mkdir()
+    uv.write_text('#!/bin/bash\necho "$*" >"$RECORD"\n')
+    uv.chmod(0o755)
+    action = yaml.safe_load((ROOT / "actions" / "setup-cr" / "action.yml").read_text())
+    env = os.environ | {
+        "PATH": f"{uv.parent}:{os.environ['PATH']}",
+        "ACTION": str(repo / "actions" / "setup-cr"),
+        "GITHUB_WORKSPACE": str(workspace),
+        "RECORD": str(tmp_path / "call"),
+    }
+    script = action["runs"]["steps"][-1]["run"]
+    subprocess.run(
+        ["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", script], env=env, check=True
+    )
+    root = repo.resolve()
+    assert (tmp_path / "call").read_text() == f"sync --directory {root} --locked --no-dev\n"
+    assert (workspace / "tool").resolve() == root
 
 
 def test_alert_job_uses_main_for_a_failed_plan(alert_job):
