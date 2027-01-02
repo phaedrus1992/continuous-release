@@ -53,6 +53,33 @@ def test_each_phase_gets_a_new_app_token_and_each_wait_gets_none():
     ]
 
 
+def test_the_job_that_runs_the_prepare_script_holds_no_token():
+    job = load("release.yml")["jobs"]["prepare"]
+    assert job["permissions"] == {"contents": "read"}
+    assert "environment" not in job
+    text = yaml.safe_dump(job)
+    for word in ("secrets.", "github.token", "GH_TOKEN", "create-github-app-token"):
+        assert word not in text
+
+
+def test_the_release_job_uses_the_patch_of_the_prepare_job():
+    jobs = load("release.yml")["jobs"]
+    assert "prepare" in jobs["release"]["needs"]
+    assert "prepare" in jobs["alert"]["needs"]
+    (propose,) = [
+        step["run"] for step in steps("release") if "--phase propose" in step.get("run", "")
+    ]
+    assert '--prepared "$RUNNER_TEMP/prepared"' in propose
+    upload = steps("prepare")[-1]["with"]["name"]
+    assert steps("prepare")[-2]["run"] in [step.get("run") for step in steps("release")]
+    assert upload == "${{ steps.patch.outputs.name }}"
+
+
+def test_alert_job_names_the_branch_of_a_failed_prepare_job(alert_job):
+    (call,) = alert_job([failed("Release / Prepare release/2.4.x")], [])
+    assert "Release of release/2.4.x failed" in call
+
+
 def test_every_job_ends_with_an_alert_that_needs_no_app_token():
     for job in ("plan", "release"):
         last = steps(job)[-1]

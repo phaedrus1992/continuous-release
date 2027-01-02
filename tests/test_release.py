@@ -7,6 +7,7 @@ import pytest
 
 from continuous_release import release
 from continuous_release.commands import CommandError
+from continuous_release.prepare import PrepareError
 from continuous_release.release import ReleaseError
 from continuous_release.survey import Request, plan_branch
 from continuous_release.versions import Version
@@ -492,7 +493,7 @@ def test_changelog_that_lost_its_section_stops_before_the_push(world):
     world.dev.git("add", "-A")
     world.commit("feat: x")
     world.config = replace(world.config, prepare="prepare.sh")
-    with pytest.raises(ReleaseError, match=r"CHANGELOG\.md.*prepare"):
+    with pytest.raises(PrepareError, match=r"CHANGELOG\.md.*prepare"):
         world.release("main")
     assert "continuous-release/main" not in world.branches()
 

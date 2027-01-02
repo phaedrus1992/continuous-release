@@ -89,10 +89,58 @@ jobs:
         run: |
           "$GITHUB_WORKSPACE/tool/.venv/bin/cr" alert --branch all --text-env ALERT_TEXT
 
-  release:
-    name: Release ${{ matrix.branch }}
+  # The `prepare` script of the project runs here, on a machine that holds no app token. The
+  # release job applies the changes that this job uploads.
+  prepare:
+    name: Prepare ${{ matrix.branch }}
     needs: plan
     if: ${{ !inputs.dry-run && needs.plan.outputs.branches != '[]' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        branch: ${{ fromJSON(needs.plan.outputs.branches) }}
+    env:
+      BRANCH: ${{ matrix.branch }}
+      VERSION: ${{ matrix.branch == 'main' && inputs.version || '' }}
+    steps:
+      - name: Check out the project
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          fetch-depth: 0
+          path: project
+          persist-credentials: false
+      - name: Set up cr
+        uses: $/actions/setup-cr
+      - name: Run the prepare script of the project
+        working-directory: project
+        run: |
+          "$GITHUB_WORKSPACE/tool/.venv/bin/cr" prepare --branch "$BRANCH" \
+            ${VERSION:+--version "$VERSION"} --out "$RUNNER_TEMP/prepared"
+      - name: Name the patch
+        id: patch
+        run: echo "name=prepare-${BRANCH//\//-}" >>"$GITHUB_OUTPUT"
+      - name: Upload the patch
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ steps.patch.outputs.name }}
+          path: ${{ runner.temp }}/prepared
+          # A project with no prepare script has no patch.
+          if-no-files-found: ignore
+          overwrite: true
+
+  release:
+    name: Release ${{ matrix.branch }}
+    needs: [plan, prepare]
+    # A failed prepare job of one branch does not stop the release of the others. The release of
+    # that branch finds no patch, and refuses.
+    if: >-
+      !cancelled() && needs.plan.result == 'success' && !inputs.dry-run &&
+      needs.plan.outputs.branches != '[]'
     runs-on: ubuntu-latest
     environment: ${{ inputs.environment }}
     # The three waits take at most 300 minutes.
@@ -121,6 +169,17 @@ jobs:
           persist-credentials: false
       - name: Set up cr
         uses: $/actions/setup-cr
+
+      - name: Name the patch of the prepare job
+        id: patch
+        run: echo "name=prepare-${BRANCH//\//-}" >>"$GITHUB_OUTPUT"
+      - name: Get the patch
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          # A pattern, unlike a name, does not fail when no artifact matches.
+          pattern: ${{ steps.patch.outputs.name }}
+          path: ${{ runner.temp }}/prepared
+          merge-multiple: true
 
       # An app token expires after one hour, so each phase gets a new one, and no phase waits.
       - name: Wait for CI on the branch
@@ -157,7 +216,8 @@ jobs:
           GIT_COMMITTER_EMAIL: ${{ steps.propose-token.outputs.app-slug }}[bot]@users.noreply.github.com
         run: |
           "$GITHUB_WORKSPACE/tool/.venv/bin/cr" release --branch "$BRANCH" \
-            ${VERSION:+--version "$VERSION"} ${COMMIT:+--commit "$COMMIT"} --phase propose
+            ${VERSION:+--version "$VERSION"} ${COMMIT:+--commit "$COMMIT"} --phase propose \
+            --prepared "$RUNNER_TEMP/prepared"
 
       - name: Wait for CI on the version PR
         id: ci
@@ -238,7 +298,7 @@ jobs:
   # a failed install, a job that reached its time limit, and a lost runner.
   alert:
     name: Alert
-    needs: [plan, release]
+    needs: [plan, prepare, release]
     if: >-
       always() && !inputs.dry-run &&
       (contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled'))
@@ -288,7 +348,7 @@ jobs:
           fi
           # A failure of the plan job has no branch, and the next good run of main clears it.
           sed -nE -e 's#^(.* / )?Plan$#main#p' \
-            -e 's#^(.* / )?Release (main|release/[0-9]+\.[0-9]+\.x)$#\2#p' \
+            -e 's#^(.* / )?(Prepare|Release) (main|release/[0-9]+\.[0-9]+\.x)$#\3#p' \
             "$RUNNER_TEMP/failed" | sort -u >"$RUNNER_TEMP/branches"
           # A name that no pattern knows must still give an alert.
           if [[ ! -s "$RUNNER_TEMP/branches" ]]; then

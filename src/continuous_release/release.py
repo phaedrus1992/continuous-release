@@ -6,16 +6,13 @@ wait for a workflow run. The wait functions only read, and need no app token.
 """
 
 import sys
-import tempfile
 import time
-from collections.abc import Callable, Generator
-from contextlib import contextmanager
+from collections.abc import Callable
 from dataclasses import dataclass, replace
-from datetime import UTC, datetime
 from pathlib import Path
 
 from continuous_release import remote
-from continuous_release.changelog import extract, insert, remove
+from continuous_release.changelog import extract
 from continuous_release.cliff import change_list, next_version
 from continuous_release.commands import CommandError, git, run
 from continuous_release.config import Config
@@ -28,11 +25,10 @@ from continuous_release.forge import (
 )
 from continuous_release.history import last_release
 from continuous_release.plan import BranchPlan, Cut
+from continuous_release.prepare import CHANGELOG, apply_patch, worktree, write_version_files
 from continuous_release.survey import has_unfinished_release, unreadable_commits, untagged_versions
-from continuous_release.version_files import run_prepare, set_version
 from continuous_release.versions import Version
 
-CHANGELOG = "CHANGELOG.md"
 # A wait reads GitHub for hours, so a few failures in a row must not end it.
 _READ_FAILURES = 5
 
@@ -56,7 +52,8 @@ class Waits:
 class Job:
     """One branch and its plan. The plan comes from the refs of the last fetch.
 
-    `proposed` is the version that `propose` returned, for the phases after it.
+    `proposed` is the version that `propose` returned, for the phases after it. `prepared` is
+    the folder that `cr prepare` wrote.
     """
 
     repo: Path
@@ -65,6 +62,7 @@ class Job:
     plan: BranchPlan
     waits: Waits
     proposed: Version | None = None
+    prepared: Path | None = None
 
     @property
     def branch(self) -> str:
@@ -442,7 +440,7 @@ def _cut(repo: Path, cut: Cut) -> None:
 def _open_version_pr(job: Job, version: Version) -> None:
     head = _planned_head(job)
     changes = change_list(job.repo, head, version)
-    with _worktree(job.repo, head) as root:
+    with worktree(job.repo, head) as root:
         commit = _version_commit(job, root, version, changes)
     name = version_branch(job.branch)
     old = remote.branch_commit(job.repo, name) or ""
@@ -450,29 +448,10 @@ def _open_version_pr(job: Job, version: Version) -> None:
     job.forge.open_pr(job.branch, version, changes)
 
 
-@contextmanager
-def _worktree(repo: Path, commit: str) -> Generator[Path]:
-    with tempfile.TemporaryDirectory(prefix="continuous-release-") as folder:
-        root = Path(folder) / "tree"
-        git(repo, "worktree", "add", "--quiet", "--detach", str(root), commit, env=remote.git_env())
-        try:
-            yield root
-        finally:
-            git(repo, "worktree", "remove", "--force", str(root))
-
-
 def _version_commit(job: Job, root: Path, version: Version, changes: str) -> str:
-    path = root / CHANGELOG
-    before = path.read_text(encoding="utf-8", newline="") if path.exists() else ""
-    for dropped in _abandoned_versions(job):
-        before = remove(before, dropped)
-    text = insert(before, version, datetime.now(UTC).date(), changes)
-    path.write_text(text, encoding="utf-8", newline="")
-    set_version(root, job.config, version)
+    write_version_files(root, job.config, version, changes, _abandoned_versions(job))
     if job.config.prepare is not None:
-        old = "" if job.plan.last is None else str(job.plan.last)
-        run_prepare(root, job.config.prepare, {"NEW_VERSION": str(version), "OLD_VERSION": old})
-        _check_section(path, version)
+        apply_patch(root, job.prepared, _planned_head(job), version)
     git(root, "add", "--all")
     message = version_subject(version)
     git(root, "commit", "--quiet", "--allow-empty", "-m", message, env=remote.git_env())
@@ -492,16 +471,6 @@ def _abandoned_versions(job: Job) -> list[Version]:
 
 def _email(identity: str) -> str:
     return identity.partition("<")[2].partition(">")[0]
-
-
-def _check_section(path: Path, version: Version) -> None:
-    try:
-        extract(path.read_text(encoding="utf-8"), version)
-    except (KeyError, OSError) as error:
-        raise ReleaseError(
-            f"Cannot release {version}: {CHANGELOG} has no section `## [{version}]` after the "
-            "prepare script. Correct the script, so that it keeps that section"
-        ) from error
 
 
 def _merge(job: Job, pr: VersionPr) -> None:
