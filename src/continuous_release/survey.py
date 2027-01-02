@@ -22,6 +22,7 @@ from continuous_release.remote import branch_commit, commit_of, contains, tracki
 from continuous_release.versions import Version
 
 MAIN = "main"
+_SHOWN_COMMITS = 10
 
 
 def release_branches(repo: Path, config: Config, today: date) -> list[str]:
@@ -79,18 +80,20 @@ def plan_branch(repo: Path, config: Config, request: Request, today: date) -> Br
     else:
         marks = {_name(mark): mark for mark in _marks_of(repo, branch)}
         plan = plan_lts(state, marks.get(branch), today, config.lts_months)
-    unread = [] if last is None else unreadable_commits(repo, f"{last.tag}..{head}")
-    if unread:
-        plan = replace(plan, notice=_unread_notice([commit for commit, _ in unread]))
+    # Before the first release, git-cliff reads the whole history.
     span = head if last is None else f"{last.tag}..{head}"
+    unread = unreadable_commits(repo, span)
+    if unread:
+        notices = [plan.notice, _unread_notice([commit for commit, _ in unread])]
+        plan = replace(plan, notice=". ".join(text for text in notices if text))
     commits = int(git(repo, "rev-list", "--count", span))
     return replace(plan, head=head, commits=commits)
 
 
 def _unread_notice(commits: list[str]) -> str:
-    shown = ", ".join(commits[:10])
-    if len(commits) > 10:
-        shown += f" and {len(commits) - 10} more"
+    shown = ", ".join(commits[:_SHOWN_COMMITS])
+    if len(commits) > _SHOWN_COMMITS:
+        shown += f" and {len(commits) - _SHOWN_COMMITS} more"
     return (
         "The change list can miss these commits. Each one has a subject that is not "
         "`type(scope): subject` with a known type, or a body that starts on the second line: "
