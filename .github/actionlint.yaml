@@ -1,8 +1,6 @@
 paths:
   .github/workflows/*.yml:
     ignore:
-      # GitHub documents both properties of the `job` context, and actionlint 1.7.12 has neither.
-      - 'property "workflow_(repository|sha)" is not defined in object type'
       # GitHub recommends the `$/` form for a workflow of the same repo.
       - 'reusable workflow call "\$/.+" at "uses" is not following the format'
       - 'specifying action "\$/.+" in invalid format because ref is missing'
